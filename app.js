@@ -126,7 +126,7 @@
   }
   gSlider.oninput = () => { const t = endTime(); if (t) dtInput.value = fmtNum(t / Number(gSlider.value)); refreshGridLabel(); };
   dtInput.oninput = () => { const t = endTime(), dt = Number(dtInput.value); if (t && dt > 0) gSlider.value = Math.min(1000, Math.max(10, Math.round(t / dt))); refreshGridLabel(); };
-  $('endTime').oninput = () => { if (!dtInput.value) refreshGridLabel(); else refreshGridLabel(); updateV2Cmd(); };
+  $('endTime').oninput = () => { if (!dtInput.value) refreshGridLabel(); else refreshGridLabel(); };
   refreshGridLabel();
 
   /* ---------------- preparing a run ---------------- */
@@ -143,7 +143,7 @@
 
   function setBusy(b) {
     state.busy = b;
-    ['btnRun', 'btnRunEns', 'btnV1', 'btnV2', 'btnV3'].forEach(id => { $(id).disabled = b; });
+    ['btnRun', 'btnRunEns', 'btnV1', 'btnV3'].forEach(id => { $(id).disabled = b; });
     $('btnCancel').hidden = !b;
   }
   $('btnCancel').onclick = () => { state.cancel = true; };
@@ -287,7 +287,7 @@
         ta.value = s.modelText || ta.value; errLines = new Set(); renderGutter();
         $('endTime').value = s.endTime; $('seedInput').value = String(e.seed);
         if (e.kind === 'ensemble') { nRuns.value = s.N; nSlider.value = Math.min(1000, s.N); dtInput.value = fmtNum(s.gridSpacing); dtInput.oninput(); }
-        refreshGridLabel(); updateV2Cmd();
+        refreshGridLabel();
         setMsg($('runMsg'), 'Restored the settings for seed ' + e.seed + '. Press ' + (e.kind === 'ensemble' ? '“Run ensemble”' : '“Run”') + ' to reproduce it exactly.', 'ok');
       };
       const del = el('button', { class: 'btn', type: 'button', title: 'Delete this saved seed', 'aria-label': 'Delete saved seed', text: '✕' });
@@ -301,7 +301,7 @@
   function showTab(which) {
     $('viewSim').hidden = which !== 'sim'; $('viewVal').hidden = which !== 'val';
     $('tabSim').setAttribute('aria-selected', which === 'sim'); $('tabVal').setAttribute('aria-selected', which === 'val');
-    if (which === 'sim') plot.draw(); else updateV2Cmd();
+    if (which === 'sim') plot.draw();
   }
   $('tabSim').onclick = () => showTab('sim'); $('tabVal').onclick = () => showTab('val');
 
@@ -335,67 +335,61 @@
     finally { setBusy(false); }
   };
 
-  function updateV2Cmd() {
-    const t = endTime() || 100, dt = Number(dtInput.value) > 0 ? Number(dtInput.value) : (t / 100);
-    $('v2Cmd').textContent = 'python tellurium_ensemble.py model.ant --end ' + fmtNum(t) + ' --step ' + fmtNum(dt) + ' --runs 500 --out tellurium_results.csv';
-  }
-  dtInput.addEventListener('input', updateV2Cmd); gSlider.addEventListener('input', updateV2Cmd);
-  updateV2Cmd();
-
-  $('btnV2').onclick = async () => {
-    const out = $('v2Out'); out.textContent = '';
-    const bad = t => out.appendChild(el('div', { class: 'msg bad', text: t }));
+  function v2Prepare() {
+    const out = $('v2Out');
     const model = checkOnly();
-    if (!model.ok) return bad('The model has errors (see the Simulate tab); fix them first.');
-    const file = $('v2File').files[0];
-    if (!file) return bad('Choose the Tellurium results file first.');
-    const nT = Math.floor(Number($('v2N').value));
-    if (!(nT >= 2)) return bad('“Runs in that file” must be 2 or more.');
-    let theirs;
-    try { theirs = C.parseEnsembleCSV(await file.text()); } catch (e) { return bad('Could not read that file: ' + e.message); }
-    const cm = C.compileModel(model);
-    const common = theirs.names.filter(n => cm.names.includes(n));
-    if (!common.length) return bad('None of the species in the file (' + theirs.names.join(', ') + ') match this model’s species (' + cm.names.join(', ') + ').');
-    const grid = Float64Array.from(theirs.times);
-    const tEnd = grid[grid.length - 1];
-    if (!(tEnd > 0)) return bad('The time column in the file must end after 0.');
-    const seed = C.randomSeed();
-    setBusy(true);
-    try {
-      const runner = new C.EnsembleRunner(cm, { N: 500, grid, seed, tEnd });
-      const ok = await drive(runner, $('v2Prog'));
-      if (!ok) { out.textContent = 'Cancelled.'; return; }
-      const ours = runner.result();
-      const cmp = C.compareEnsembles(ours, theirs, 500, nT);
-      out.appendChild(el('p', null, [document.createTextNode('Overall: '), badge(cmp.pass ? 'PASS' : 'FAIL'), document.createTextNode('  (our simulator: 500 runs, seed ' + seed + '; Tellurium file: ' + nT + ' runs)')]));
-      const tbl = el('table', { class: 'res' });
-      tbl.appendChild(el('tr', null, ['Check', 'Result', 'Limit'].map(h => el('th', { text: h }))));
-      const row = (a, b, c) => tbl.appendChild(el('tr', null, [a, b, c].map(t => el('td', { text: t }))));
-      row('Mean comparisons with |z| > 3', cmp.exceed + ' of ' + cmp.total + ' (' + (100 * cmp.fracMean).toFixed(2) + '%)', '≤ 1%');
-      row('Largest |z| for the means', fmtNum(cmp.maxAbsZ), '—');
-      row('SD comparisons with |z| > 3', cmp.sdExceed + ' of ' + cmp.total + ' (' + (100 * cmp.fracSd).toFixed(2) + '%)', '≤ 2%');
-      cmp.perSpecies.forEach(p => row('Average z, species ' + p.name + ' (drift)', fmtNum(p.meanZ), '|z̄| ≤ 1'));
-      out.appendChild(tbl);
-      const skipped = theirs.names.filter(n => !cm.names.includes(n));
-      if (skipped.length) out.appendChild(el('p', { class: 'hint', text: 'Ignored columns not in this model: ' + skipped.join(', ') }));
-      const figs = el('div', { class: 'figs wide' }); out.appendChild(figs);
-      common.forEach(n => {
-        const i = cm.names.indexOf(n), G = ours.G, c = el('canvas'); figs.appendChild(c);
-        const om = ours.mean.subarray(i * G, (i + 1) * G), os = ours.sd.subarray(i * G, (i + 1) * G);
-        const tm = Float64Array.from(theirs.species[n].mean), ts = Float64Array.from(theirs.species[n].sd);
-        const band = (m, s, sign) => { const a = new Float64Array(G); for (let g = 0; g < G; g++) a[g] = Math.max(0, m[g] + sign * s[g]); return a; };
-        const p = new StepPlot(c);
-        p.setData({
-          title: n + ': simulator vs Tellurium', xLabel: 'time', yLabel: 'molecules',
-          series: [
-            { name: 'Simulator mean ±1 SD', color: '#2563eb', x: grid, y: om, lo: band(om, os, -1), hi: band(om, os, 1), width: 2 },
-            { name: 'Tellurium mean ±1 SD', color: '#d97706', x: grid, y: tm, lo: band(tm, ts, -1), hi: band(tm, ts, 1), width: 2 }
-          ]
-        });
-      });
-    } catch (e) { out.textContent = 'Error: ' + e.message; }
-    finally { setBusy(false); }
+    if (!model.ok) { setMsg(out, 'The model has errors (see the Simulate tab); fix them first.', 'bad'); return null; }
+    const tEnd = endTime();
+    if (!tEnd) { setMsg(out, 'Set a valid end time on the Simulate tab first.', 'bad'); return null; }
+    const dt = Number(dtInput.value) > 0 ? Number(dtInput.value) : autoDt();
+    const runs = Math.floor(Number($('v2Runs').value));
+    if (!(runs >= 2)) { setMsg(out, 'Runs must be 2 or more.', 'bad'); return null; }
+    return { model, tEnd, dt, runs };
+  }
+  $('btnV2Ant').onclick = () => {
+    const p = v2Prepare(); if (!p) return;
+    download('model.ant', C.exportAntimony(p.model));
+    setMsg($('v2Out'), 'Downloaded model.ant.', 'ok');
   };
+  $('btnV2Py').onclick = () => {
+    const p = v2Prepare(); if (!p) return;
+    download('run_tellurium.py', C.telluriumScript({ tEnd: p.tEnd, dt: p.dt, runs: p.runs, antimony: C.exportAntimony(p.model) }), 'text/x-python');
+    setMsg($('v2Out'), 'Downloaded run_tellurium.py with end time ' + fmtNum(p.tEnd) + ', step ' + fmtNum(p.dt) + ', ' + p.runs + ' runs, with your model written inside it. Run it on its own; use the same settings for the ensemble here.', 'ok');
+  };
+
+  // Evidence for one V3 comparison: checksums, the first differing line, and the two files plotted over each other.
+  function renderPair(ev) {
+    const c = ev.cmp, box = el('div', { class: 'pairbox' });
+    const tbl = el('table', { class: 'res' });
+    tbl.appendChild(el('tr', null, ['File', 'Seed', 'Data rows', 'Size (bytes)', 'Checksum'].map(h => el('th', { text: h }))));
+    [[ev.a, c.rowsA, c.bytesA, c.hashA], [ev.b, c.rowsB, c.bytesB, c.hashB]].forEach(([f, rows, bytes, hash]) => {
+      const tr = el('tr'); [f.label, String(f.seed), String(rows), String(bytes)].forEach(t => tr.appendChild(el('td', { text: t })));
+      tr.appendChild(el('td', { class: 'mono', text: hash })); tbl.appendChild(tr);
+    });
+    box.appendChild(tbl);
+    box.appendChild(el('p', { class: 'fact', text: c.identical
+      ? 'Identical: 0 of ' + c.totalLines + ' lines differ, checksums match.'
+      : 'Different: ' + c.diffLines + ' of ' + c.totalLines + ' lines differ; the first difference is on line ' + c.firstDiffLine + '.' }));
+    if (c.bytesA + c.bytesB > 6e6) { box.appendChild(el('p', { class: 'hint', text: 'Plot skipped: the files are too large to draw here. The checksums above still show whether they match.' })); return box; }
+    const canvas = el('canvas', { class: 'plot', 'aria-label': 'Overlay of the two files compared' });
+    box.appendChild(canvas);
+    const A = C.parseCsvText(ev.a.text), B = C.parseCsvText(ev.b.text), series = [];
+    const isEns = ev.kind === 'ensemble', step = isEns ? 2 : 1, nShow = Math.min(6, Math.floor(A.cols.length / step));
+    for (let i = 0; i < nShow; i++) {
+      const col = PALETTE[i % PALETTE.length], j = i * step;
+      const nm = isEns ? A.names[j].replace(/_mean$/, '') : A.names[j];
+      const sa = { name: nm, color: col, x: A.t, y: A.cols[j], width: 5, alpha: 0.4 };
+      if (isEns) { const sd = A.cols[j + 1]; sa.hi = A.cols[j].map((v, k) => v + sd[k]); sa.lo = A.cols[j].map((v, k) => Math.max(0, v - sd[k])); }
+      series.push(sa);
+    }
+    for (let i = 0; i < nShow; i++) series.push({ color: '#111827', x: B.t, y: B.cols[i * step], width: 1.3, legend: false });
+    const sp = new StepPlot(canvas);
+    sp.setData({ title: (isEns ? 'Ensemble mean (band = ±1 SD of the first file)' : 'Single run') + ': first file thick, second file thin black', xLabel: 'time', yLabel: 'molecules', series });
+    box.appendChild(el('p', { class: 'hint', text: c.identical
+      ? 'The thin black line sits exactly on top of the thick coloured line, so the two files are the same.'
+      : 'The thin black line departs from the thick coloured line, so the two files differ.' + (nShow < Math.floor(A.cols.length / step) ? ' Showing the first ' + nShow + ' species.' : '') }));
+    return box;
+  }
 
   $('btnV3').onclick = async () => {
     const out = $('v3Out'); out.textContent = '';
@@ -415,7 +409,13 @@
         const r = c.run();
         list.lastChild.remove();
         allPass = allPass && r.pass;
-        list.appendChild(el('div', { class: 'check ' + (r.pass ? 'pass' : 'fail') }, [el('span', { class: 'tick', text: r.pass ? '✓' : '✗' }), document.createTextNode(c.name + ' '), el('small', { text: '— ' + r.detail })]));
+        const row = el('div', { class: 'check ' + (r.pass ? 'pass' : 'fail') }, [el('span', { class: 'tick', text: r.pass ? '✓' : '✗' }), document.createTextNode(c.name + ' '), el('small', { text: '— ' + r.detail })]);
+        list.appendChild(row);
+        if (r.pairs && r.pairs.length) {
+          const d = el('details', { open: '' }, [el('summary', { text: 'Show the evidence' })]);
+          row.appendChild(d);
+          for (const ev of r.pairs) { d.appendChild(renderPair(ev)); await tick(); }
+        }
       }
       out.insertBefore(el('p', null, [document.createTextNode('Overall: '), badge(allPass ? 'PASS' : 'FAIL')]), list);
     } catch (e) { out.textContent = 'Error: ' + e.message; }

@@ -68,6 +68,7 @@
     const reactions = [];
     const assigns = new Map();
     const rxLine = new Map();
+    let reactionCount = 0;
 
     lines.forEach((raw, i) => {
       const ln = i + 1;
@@ -80,14 +81,18 @@
       }
 
       if (code.includes('->')) {
+        reactionCount++;
+        const arrowAt = code.indexOf('->');
         const colon = code.indexOf(':');
-        if (colon < 0 || code.indexOf('->') < colon) {
-          fail(ln, 'reaction has no name; write it as "J1: A + B -> C; k1"');
-          return;
+        let name, rest;
+        if (colon >= 0 && colon < arrowAt) {
+          name = code.slice(0, colon).trim();
+          if (!IDENT.test(name)) { fail(ln, 'invalid reaction name "' + name + '"'); return; }
+          rest = code.slice(colon + 1);
+        } else {
+          name = 'J' + reactionCount; // unnamed: J1, J2, ... by position among the reactions
+          rest = code;
         }
-        const name = code.slice(0, colon).trim();
-        if (!IDENT.test(name)) { fail(ln, 'invalid reaction name "' + name + '"'); return; }
-        const rest = code.slice(colon + 1);
         const arrow = rest.indexOf('->');
         const lhs = rest.slice(0, arrow);
         const afterArrow = rest.slice(arrow + 2);
@@ -585,65 +590,92 @@
     return { rows, overall, n: finals.length };
   }
 
-  // Parse the gridded-ensemble CSV (same format the platform and the Tellurium script write).
-  function parseEnsembleCSV(text) {
-    const lines = String(text).split(/\r?\n/).filter(l => l.trim() !== '');
-    if (lines.length < 2) throw new Error('The file has no data rows.');
-    const head = lines[0].split(',').map(h => h.trim().replace(/^"|"$/g, ''));
-    const ti = head.findIndex(h => /^\[?time\]?$/i.test(h));
-    if (ti < 0) throw new Error('No "time" column found in the header.');
-    const species = {};
-    head.forEach((h, i) => {
-      const m = /^(.+)_(mean|sd)$/.exec(h);
-      if (m) { (species[m[1]] = species[m[1]] || {})[m[2] + 'Col'] = i; }
-    });
-    const names = Object.keys(species).filter(n => species[n].meanCol !== undefined && species[n].sdCol !== undefined);
-    if (!names.length) throw new Error('No "<species>_mean" and "<species>_sd" column pairs found in the header.');
-    const times = [], out = {};
-    names.forEach(n => { out[n] = { mean: [], sd: [] }; });
-    for (let r = 1; r < lines.length; r++) {
-      const c = lines[r].split(',');
-      const t = Number(c[ti]);
-      if (!isFinite(t)) throw new Error('Row ' + (r + 1) + ': time is not a number.');
-      times.push(t);
-      for (const n of names) {
-        const m = Number(c[species[n].meanCol]), s = Number(c[species[n].sdCol]);
-        if (!isFinite(m) || !isFinite(s)) throw new Error('Row ' + (r + 1) + ': a value for "' + n + '" is not a number.');
-        out[n].mean.push(m); out[n].sd.push(s);
-      }
-    }
-    return { times, names, species: out };
-  }
+  /* ------------------------------------------------------------------ */
+  /* V2: Tellurium script                                                */
+  /* ------------------------------------------------------------------ */
 
-  // V2: z-scores of the means (and of the SDs) between two ensembles.
-  function compareEnsembles(ours, theirs, nOurs, nTheirs, opts) {
-    opts = opts || {};
-    const zLimit = opts.zLimit || 3, fracLimit = opts.fracLimit || 0.01, sdFracLimit = opts.sdFracLimit || 0.02, driftLimit = opts.driftLimit || 1;
-    const perSpecies = [];
-    let total = 0, exceed = 0, sdExceed = 0, maxAbs = 0;
-    for (const name of theirs.names) {
-      const s = ours.names.indexOf(name);
-      if (s < 0) continue;
-      const z = [], zsd = [];
-      for (let g = 0; g < ours.G; g++) {
-        const m1 = ours.mean[s * ours.G + g], s1 = ours.sd[s * ours.G + g];
-        const m2 = theirs.species[name].mean[g], s2 = theirs.species[name].sd[g];
-        const se = Math.sqrt(s1 * s1 / nOurs + s2 * s2 / nTheirs);
-        const zz = se > 0 ? (m1 - m2) / se : (Math.abs(m1 - m2) < 1e-12 ? 0 : Infinity);
-        const sese = Math.sqrt(s1 * s1 / (2 * (nOurs - 1)) + s2 * s2 / (2 * (nTheirs - 1)));
-        const zs = sese > 0 ? (s1 - s2) / sese : (Math.abs(s1 - s2) < 1e-12 ? 0 : Infinity);
-        z.push(zz); zsd.push(zs);
-        total++;
-        if (Math.abs(zz) > zLimit) exceed++;
-        if (Math.abs(zs) > zLimit) sdExceed++;
-        if (Math.abs(zz) > maxAbs) maxAbs = Math.abs(zz);
-      }
-      const meanZ = z.reduce((a, b) => a + b, 0) / z.length;
-      perSpecies.push({ name, z, zsd, meanZ, drift: Math.abs(meanZ) > driftLimit });
-    }
-    const fracMean = total ? exceed / total : 0, fracSd = total ? sdExceed / total : 0;
-    const pass = total > 0 && fracMean <= fracLimit && fracSd <= sdFracLimit && !perSpecies.some(p => p.drift);
-    return { perSpecies, total, exceed, sdExceed, fracMean, fracSd, maxAbsZ: maxAbs, pass };
+  // A self-contained Python script: the model (Antimony text, opts.antimony) is written inside
+  // it, so no other file is needed. It runs an ensemble of Gillespie simulations in Tellurium,
+  // prints the mean and SD at the end time, plots mean +/- 1 SD and writes a CSV in the same
+  // format as "Download ensemble CSV".
+  function telluriumScript(opts) {
+    const py = v => String(Number(v));
+    if (typeof opts.antimony !== 'string' || !opts.antimony.trim()) throw new Error('telluriumScript needs opts.antimony');
+    // escape for a normal (non-raw) triple-quoted Python string
+    const antPy = opts.antimony.replace(/\\/g, '\\\\').replace(/"""/g, '\\"\\"\\"').replace(/\s+$/, '');
+    return [
+      '"""Tellurium check for the stochastic reaction simulator (validation V2).',
+      '',
+      'Setup (once):   pip install tellurium matplotlib numpy',
+      'Run:            python run_tellurium.py',
+      '',
+      'This one file is all you need: the model is written inside it (ANTIMONY below,',
+      'identical to the platform\'s model.ant export). Compare the output with the',
+      'platform\'s own ensemble (same end time, grid spacing and number of runs): the',
+      'means and SDs should agree within random noise, since two simulators never give',
+      'exactly the same averages.',
+      '"""',
+      'import csv',
+      'import os',
+      '',
+      'import matplotlib.pyplot as plt',
+      'import numpy as np',
+      'import tellurium as te',
+      '',
+      '# ---- settings (match these to the platform) ----',
+      'END_TIME = ' + py(opts.tEnd),
+      'STEP = ' + py(opts.dt),
+      'RUNS = ' + (opts.runs | 0),
+      'SEED = 1                      # run i uses SEED + i',
+      '# -------------------------------------------------',
+      '',
+      'ANTIMONY = """',
+      antPy,
+      '"""',
+      '',
+      'here = os.path.dirname(os.path.abspath(__file__))',
+      'r = te.loada(ANTIMONY)',
+      'r.integrator = "gillespie"',
+      'r.integrator.variable_step_size = False',
+      '',
+      'ids = list(r.getFloatingSpeciesIds())   # $ (boundary) species are constant, so skipped',
+      'points = int(round(END_TIME / STEP)) + 1',
+      '',
+      'runs = []',
+      'for i in range(RUNS):',
+      '    r.reset()',
+      '    r.integrator.seed = SEED + i',
+      '    res = r.simulate(0, END_TIME, points, selections=["time"] + ids)',
+      '    times = np.array(res)[:, 0]',
+      '    runs.append(np.array(res)[:, 1:])',
+      'data = np.stack(runs)                    # runs x time x species',
+      'mean = data.mean(axis=0)',
+      'sd = data.std(axis=0, ddof=1)',
+      '',
+      'print(f"{RUNS} runs, end time {END_TIME}")',
+      'print(f"{\'species\':>10} {\'mean\':>12} {\'SD\':>12}   (at the end time)")',
+      'for j, name in enumerate(ids):',
+      '    print(f"{name:>10} {mean[-1, j]:12.4f} {sd[-1, j]:12.4f}")',
+      '',
+      'out = os.path.join(here, "tellurium_ensemble.csv")',
+      'with open(out, "w", newline="") as f:',
+      '    w = csv.writer(f)',
+      '    w.writerow(["time"] + [h for s in ids for h in (s + "_mean", s + "_sd")])',
+      '    for k, t in enumerate(times):',
+      '        w.writerow([repr(float(t))] + [repr(float(v)) for j in range(len(ids)) for v in (mean[k, j], sd[k, j])])',
+      'print("saved", out)',
+      '',
+      'for j, name in enumerate(ids):',
+      '    line, = plt.step(times, mean[:, j], where="post", label=name + " mean")',
+      '    plt.fill_between(times, np.maximum(0, mean[:, j] - sd[:, j]), mean[:, j] + sd[:, j],',
+      '                     step="post", alpha=0.2, color=line.get_color())',
+      'plt.xlabel("time")',
+      'plt.ylabel("molecules")',
+      'plt.title(f"Tellurium Gillespie, {RUNS} runs (mean ± 1 SD)")',
+      'plt.legend()',
+      'plt.show()',
+      ''
+    ].join('\n');
   }
 
   /* ------------------------------------------------------------------ */
@@ -659,41 +691,83 @@
     return ensembleCSV(r.result());
   }
 
-  // Returns a list of checks; each has run() -> {pass, detail}.
+  // ---- evidence helpers: let the page show what was compared instead of just a verdict ----
+
+  // short checksum of a text (FNV-1a, 32 bit) so two files can be compared at a glance
+  function fnv1a(text) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return ('00000000' + h.toString(16)).slice(-8);
+  }
+
+  // line-by-line comparison of two CSV texts
+  function compareText(a, b) {
+    const la = a.split('\n'), lb = b.split('\n'), n = Math.max(la.length, lb.length);
+    let first = 0, diffLines = 0;
+    for (let i = 0; i < n; i++) if (la[i] !== lb[i]) { diffLines++; if (!first) first = i + 1; }
+    return {
+      identical: a === b, bytesA: a.length, bytesB: b.length,
+      rowsA: Math.max(0, la.length - 2), rowsB: Math.max(0, lb.length - 2), // data rows: minus header and trailing blank
+      hashA: fnv1a(a), hashB: fnv1a(b), firstDiffLine: first, diffLines, totalLines: n
+    };
+  }
+
+  // parse one of our own CSV files back into columns (first column is time)
+  function parseCsvText(text) {
+    const lines = text.split('\n'); if (lines.length && lines[lines.length - 1] === '') lines.pop();
+    const head = lines[0].split(','), nC = head.length - 1, n = lines.length - 1;
+    const t = new Float64Array(n), cols = [];
+    for (let c = 0; c < nC; c++) cols.push(new Float64Array(n));
+    for (let i = 0; i < n; i++) {
+      const f = lines[i + 1].split(',');
+      t[i] = Number(f[0]);
+      for (let c = 0; c < nC; c++) cols[c][i] = Number(f[c + 1]);
+    }
+    return { names: head.slice(1), n, t, cols };
+  }
+
+  // Returns a list of checks; each has run() -> {pass, detail, pairs}.
+  // pairs: the two files that were compared, each {kind, a:{label,seed,text}, b:{...}, cmp}.
   function buildV3Checks(cm, opts) {
     const tEnd = opts.tEnd, N = opts.N || 10;
     const grid = opts.grid || makeGrid(tEnd, tEnd / 50);
     const store = opts.store || new SeedStore(memoryStorage());
     const s1 = opts.seed === undefined || opts.seed === null ? randomSeed() : opts.seed;
     const s2 = (s1 + 1) >>> 0;
-    const same = (a, b) => ({ pass: a === b, detail: a === b ? 'files are byte-for-byte identical' : 'files differ' });
-    const differ = (a, b) => ({ pass: a !== b, detail: a !== b ? 'files differ, as required' : 'files are identical (the model may fire no reactions, so seeds cannot be told apart)' });
+    const pair = (kind, la, sa, ta, lb, sb, tb) => ({ kind, a: { label: la, seed: sa, text: ta }, b: { label: lb, seed: sb, text: tb }, cmp: compareText(ta, tb) });
+    const single = (seed) => csvSingle(cm, seed, tEnd);
+    const ens = (seed, n) => csvEnsemble(cm, seed, tEnd, n === undefined ? N : n, grid);
+    const same = pairs => { const ok = pairs.every(p => p.cmp.identical); return { pass: ok, detail: ok ? 'files are byte-for-byte identical' : 'files differ', pairs }; };
+    const differ = pairs => { const ok = pairs.every(p => !p.cmp.identical); return { pass: ok, detail: ok ? 'files differ, as required' : 'files are identical (the model may fire no reactions, so seeds cannot be told apart)', pairs }; };
     return [
-      { name: 'Single run: same seed twice gives identical CSV', run: () => same(csvSingle(cm, s1, tEnd), csvSingle(cm, s1, tEnd)) },
-      { name: 'Single run: different seeds give different CSV', run: () => differ(csvSingle(cm, s1, tEnd), csvSingle(cm, s2, tEnd)) },
-      { name: 'Ensemble: same seed twice gives identical CSV', run: () => same(csvEnsemble(cm, s1, tEnd, N, grid), csvEnsemble(cm, s1, tEnd, N, grid)) },
-      { name: 'Ensemble: different seeds give different CSV', run: () => differ(csvEnsemble(cm, s1, tEnd, N, grid), csvEnsemble(cm, s2, tEnd, N, grid)) },
+      { name: 'Single run: same seed twice gives identical CSV', run: () => same([pair('single', 'First run', s1, single(s1), 'Second run', s1, single(s1))]) },
+      { name: 'Single run: different seeds give different CSV', run: () => differ([pair('single', 'Seed ' + s1, s1, single(s1), 'Seed ' + s2, s2, single(s2))]) },
+      { name: 'Ensemble: same seed twice gives identical CSV', run: () => same([pair('ensemble', 'First ensemble', s1, ens(s1), 'Second ensemble', s1, ens(s1))]) },
+      { name: 'Ensemble: different seeds give different CSV', run: () => differ([pair('ensemble', 'Seed ' + s1, s1, ens(s1), 'Seed ' + s2, s2, ens(s2))]) },
       {
         name: 'A displayed random seed, typed back in, reproduces the run',
         run: () => {
           const shown = randomSeed();
           const typed = parseSeed(String(shown));
-          if (!typed.ok || typed.value !== shown) return { pass: false, detail: 'seed text did not parse back to the same number' };
-          return same(csvSingle(cm, shown, tEnd), csvSingle(cm, typed.value, tEnd));
+          if (!typed.ok || typed.value !== shown) return { pass: false, detail: 'seed text did not parse back to the same number', pairs: [] };
+          return same([pair('single', 'Seed as displayed (' + shown + ')', shown, single(shown), 'Seed typed back in', typed.value, single(typed.value))]);
         }
       },
       {
         name: 'Re-run from a saved seed reproduces the original CSV (single and ensemble)',
         run: () => {
-          const origS = csvSingle(cm, s1, tEnd), origE = csvEnsemble(cm, s1, tEnd, N, grid);
+          const origS = single(s1), origE = ens(s1);
           const eS = store.add({ seed: s1, kind: 'single', settings: { endTime: tEnd } });
           const eE = store.add({ seed: s1, kind: 'ensemble', settings: { endTime: tEnd, N } });
           const gotS = store.get(eS.id), gotE = store.get(eE.id);
           store.remove(eS.id); store.remove(eE.id);
-          if (!gotS || !gotE) return { pass: false, detail: 'saved seed could not be read back' };
-          const a = same(origS, csvSingle(cm, gotS.seed, gotS.settings.endTime));
-          const b = same(origE, csvEnsemble(cm, gotE.seed, gotE.settings.endTime, gotE.settings.N, grid));
-          return { pass: a.pass && b.pass, detail: a.pass && b.pass ? 'both reproduced exactly' : 'a re-run from a saved seed differed' };
+          if (!gotS || !gotE) return { pass: false, detail: 'saved seed could not be read back', pairs: [] };
+          const pairs = [
+            pair('single', 'Original single run', s1, origS, 'Re-run from saved seed', gotS.seed, csvSingle(cm, gotS.seed, gotS.settings.endTime)),
+            pair('ensemble', 'Original ensemble', s1, origE, 'Re-run from saved seed', gotE.seed, csvEnsemble(cm, gotE.seed, gotE.settings.endTime, gotE.settings.N, grid))
+          ];
+          const r = same(pairs);
+          return { pass: r.pass, detail: r.pass ? 'both reproduced exactly' : 'a re-run from a saved seed differed', pairs };
         }
       }
     ];
@@ -706,6 +780,7 @@
     singleRunCSV, ensembleCSV, dateStamp,
     exportAntimony, modelsEqual,
     SeedStore, memoryStorage,
-    histogram, v1Stats, parseEnsembleCSV, compareEnsembles, buildV3Checks, csvSingle, csvEnsemble
+    histogram, v1Stats, telluriumScript, buildV3Checks, csvSingle, csvEnsemble,
+    fnv1a, compareText, parseCsvText
   };
 });

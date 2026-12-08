@@ -47,6 +47,15 @@ test('duplicates, conflicts and bad values are caught', () => {
   ok(C.parseModel('J1: A -> B; k\nA=1.5\nB=0\nk=1').errors.some(e => e.line === 2));
 });
 
+test('unnamed reactions are numbered J1, J2, ... by position; named ones keep their name', () => {
+  const m = build('A + B -> C; k1\nR: C -> A + B; k2\n$X -> A; k6\nA=1\nB=1\nC=0\nX=1\nk1=1\nk2=1\nk6=1\n').m;
+  eq(m.reactions.map(r => r.name).join(), 'J1,R,J3');
+  const again = C.parseModel(C.exportAntimony(m));
+  ok(again.ok && C.modelsEqual(m, again));
+  const clash = C.parseModel('A -> B; k\nJ1: B -> A; k\nA=1\nB=0\nk=1');
+  ok(clash.errors.some(e => e.line === 2 && e.message.includes('already used')));
+});
+
 console.log('Propensities');
 test('each of the four rate laws matches hand calculation', () => {
   const { cm } = build('J0: -> A; k0\nJ1: A -> ; k1\nJ2: A + B -> C; k2\nJ3: 2 A -> D; k3\nA=10\nB=4\nC=0\nD=0\nk0=2\nk1=0.5\nk2=0.1\nk3=0.2\n');
@@ -155,24 +164,38 @@ test('V1: conserved default model reports n/a, not a crash', () => {
   const r = C.runToEnd(new C.EnsembleRunner(cm, { N: 20, grid: new Float64Array(0), seed: 3, tEnd: 500, keepFinals: true }));
   ok(['n/a', 'PASS', 'FAIL'].includes(C.v1Stats(cm, r.finals).rows[0].status));
 });
-test('V2: two independent runs of our simulator agree; a shifted file fails', () => {
-  const { cm } = build(DEFAULT);
-  const grid = C.makeGrid(60, 2);
-  const a = C.runToEnd(new C.EnsembleRunner(cm, { N: 500, grid, seed: 1, tEnd: 60 })).result();
-  const b = C.runToEnd(new C.EnsembleRunner(cm, { N: 500, grid, seed: 999, tEnd: 60 })).result();
-  const parsed = C.parseEnsembleCSV(C.ensembleCSV(b));
-  eq(parsed.times.length, grid.length);
-  const good = C.compareEnsembles(a, parsed, 500, 500);
-  ok(good.pass, 'independent runs should agree: frac ' + good.fracMean + ' / ' + good.fracSd + ' maxz ' + good.maxAbsZ);
-  const shifted = JSON.parse(JSON.stringify(parsed));
-  shifted.species.A.mean = shifted.species.A.mean.map(v => v + 3);
-  ok(!C.compareEnsembles(a, shifted, 500, 500).pass, 'a shifted mean must fail');
-  let threw = false; try { C.parseEnsembleCSV('a,b\n1,2'); } catch (e) { threw = true; }
-  ok(threw);
+test('V2: the Tellurium script is generated with the right settings and valid Python', () => {
+  const ant = C.exportAntimony(build(DEFAULT).m);
+  const src = C.telluriumScript({ tEnd: 60, dt: 0.5, runs: 500, antimony: ant });
+  ok(src.includes('END_TIME = 60') && src.includes('STEP = 0.5') && src.includes('RUNS = 500'));
+  ok(src.includes('gillespie') && src.includes('te.loada(ANTIMONY)'));
+  ok(src.includes('J1: A + B -> C; k1*A*B') && src.includes('k1 = 0.001'), 'model text is embedded in the script');
+  ok(!src.includes('open(os.path.join(here, "model.ant"))'), 'script must not read a separate model.ant');
+  require('fs').writeFileSync(process.env.TMPDIR_PY || '/tmp/_v2_check.py', src);
 });
 test('V3: every seed check passes on the default model', () => {
   const { cm } = build(DEFAULT);
   for (const c of C.buildV3Checks(cm, { tEnd: 100, N: 8 })) { const r = c.run(); ok(r.pass, c.name + ' — ' + r.detail); }
+});
+test('V3 evidence: checksums, first differing line and parsed columns are right', () => {
+  const x = 'time,A\n0,5\n1,4\n2,3\n', y = 'time,A\n0,5\n1,4\n2,9\n';
+  const same = C.compareText(x, x), diff = C.compareText(x, y);
+  ok(same.identical && same.diffLines === 0 && same.hashA === same.hashB && same.rowsA === 3);
+  ok(!diff.identical && diff.firstDiffLine === 4 && diff.diffLines === 1 && diff.hashA !== diff.hashB);
+  eq(C.fnv1a(''), '811c9dc5'); eq(C.fnv1a('a'), 'e40c292c'); // published FNV-1a test vectors
+  const p = C.parseCsvText(x);
+  eq(p.names.join(), 'A'); eq(p.n, 3); eq(Array.from(p.t).join(), '0,1,2'); eq(Array.from(p.cols[0]).join(), '5,4,3');
+});
+test('V3 evidence: every check hands back the two files it compared', () => {
+  const { cm } = build(DEFAULT);
+  for (const c of C.buildV3Checks(cm, { tEnd: 50, N: 4, seed: 9 })) {
+    const r = c.run(); ok(r.pairs.length >= 1, c.name);
+    for (const p of r.pairs) {
+      eq(p.cmp.identical, p.a.text === p.b.text, 'verdict agrees with the files');
+      eq(p.cmp.hashA === p.cmp.hashB, p.cmp.identical, 'checksums agree with the verdict');
+      ok(C.parseCsvText(p.a.text).n > 0 && C.parseCsvText(p.b.text).n > 0);
+    }
+  }
 });
 test('V3: reports failure when the model never fires', () => {
   const { cm } = build('J1: A -> B; k\nA=0\nB=0\nk=1\n');

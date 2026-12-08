@@ -60,3 +60,11 @@ table.res th:first-child, table.res td:first-child { text-align: left; }
 .check { padding: 4px 0; } .check .tick { font-weight: 700; margin-right: 6px; }
 .check.pass .tick { color: var(--ok); } .check.fail .tick { color: var(--bad); }
 .check small { color: var(--muted); }
+
+.check details { margin: 4px 0 12px 22px; }
+.check summary { font-weight: 400; font-size: 13px; color: var(--accent); }
+.pairbox { display: grid; gap: 4px; margin: 8px 0 14px; max-width: 760px; }
+.pairbox canvas { width: 100%; height: 250px; display: block; border: 1px solid var(--line); border-radius: 6px; }
+.pairbox table.res { margin: 0; font-size: 13px; }
+.pairbox .fact { margin: 2px 0; font-size: 13.5px; font-weight: 600; }
+td.mono { font-family: var(--mono); }

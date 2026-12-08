@@ -46,9 +46,11 @@
         <pre>One statement per line. Blank lines and comments (# or //) are ignored.
 
 Reaction:   name: reactants -&gt; products; rate_constant_name
+            (the name is optional: unnamed reactions are called J1, J2, ... in order)
             J1: A + B -&gt; C; k1
             J2: 2 A -&gt; ; k2         (a blank side is allowed)
             J3: -&gt; A; k3            (production from nothing)
+            $X -&gt; A; k6             (unnamed: fine)
 Values:     A = 100                 (species: whole number, 0 or more)
             k1 = 0.001              (rate constant: number, 0 or more)
 
@@ -134,24 +136,19 @@ Values:     A = 100                 (species: whole number, 0 or more)
 
   <section class="card" style="margin-top:16px">
     <h2>V2 · Agreement with Tellurium</h2>
-    <ol class="hint" style="max-width:80ch">
-      <li>Press <b>Export Antimony</b> on the Simulate tab and save the .ant file.</li>
-      <li>In a Python environment with Tellurium installed, run the script that ships with this page:<br><code id="v2Cmd" style="font-family:var(--mono)"></code></li>
-      <li>Upload the CSV it writes below. Our simulator then runs 500 runs of the model in the text box on the same time grid, and compares means and SDs at every grid time using z = (mean₁ − mean₂) ÷ √(SD₁²/n₁ + SD₂²/n₂).</li>
-    </ol>
-    <p class="hint">PASS needs: at most 1% of |z| above 3, no species with a consistent drift (average z beyond ±1), and at most 2% of SD comparisons beyond 3.</p>
+    <p class="hint">Download a ready-to-run Python script (your model is already written inside it) and run it in Tellurium on your own computer. The script prints the mean and SD at the end time, plots mean ± 1 SD, and saves a CSV. The model.ant file is the same model as plain Antimony text, in case you want it for Tellurium or anything else. Run an ensemble here with the same end time, grid spacing and N and compare the two: they should agree within random noise.</p>
     <div class="row">
-      <label>Tellurium results file <input id="v2File" type="file" accept=".csv,.txt"></label>
-      <label>Runs in that file <input id="v2N" type="number" min="2" value="500"></label>
-      <button class="btn primary" id="btnV2">Run V2</button>
+      <label>Runs <input id="v2Runs" type="number" min="2" value="500"></label>
+      <button class="btn primary" id="btnV2Ant">Download model.ant</button>
+      <button class="btn primary" id="btnV2Py">Download run_tellurium.py</button>
     </div>
-    <div class="row"><progress id="v2Prog" value="0" max="1" hidden></progress></div>
-    <div id="v2Out"></div>
+    <p class="hint">Then: <code style="font-family:var(--mono)">pip install tellurium matplotlib numpy</code> and <code style="font-family:var(--mono)">python run_tellurium.py</code> (only the .py file is needed).</p>
+    <div id="v2Out" class="msg"></div>
   </section>
 
   <section class="card" style="margin-top:16px">
     <h2>V3 · Seed test</h2>
-    <p class="hint">Checks that the CSV files are byte-for-byte identical for the same seed, differ for different seeds, and that typing a displayed seed back in, or re-running from a saved seed, reproduces the original exactly. Uses the model and end time on the Simulate tab.</p>
+    <p class="hint">Checks that the CSV files are byte-for-byte identical for the same seed, differ for different seeds, and that typing a displayed seed back in, or re-running from a saved seed, reproduces the original exactly. Uses the model and end time on the Simulate tab. Each check shows its evidence: the two files that were compared, their checksums, the first line where they differ, and a plot with the second file drawn over the first.</p>
     <div class="row"><button class="btn primary" id="btnV3">Run V3</button></div>
     <div id="v3Out"></div>
   </section>

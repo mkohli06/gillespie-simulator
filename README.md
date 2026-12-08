@@ -22,14 +22,13 @@ Open `index.html` in a browser, or serve the folder (`python3 -m http.server`) a
 | `plot.js` | Step-function canvas plot (shaded bands, zoom, PNG export) and a histogram |
 | `app.js`, `index.html`, `style.css` | The interface |
 | `test_core.js` | Unit tests: `node test_core.js` |
-| `tellurium_ensemble.py` | Runs 500 Tellurium Gillespie runs for V2 |
 
 ## Model grammar
 
 One statement per line; blank lines and comments (`#` or `//`) are ignored.
 
 ```
-J1: A + B -> C; k1        reaction: name: reactants -> products; rate constant name
+J1: A + B -> C; k1        reaction: [name:] reactants -> products; rate constant name
 J2: 2 A -> ; k2           a blank side is allowed
 J3: -> A; k3
 A = 100                   species: whole number >= 0
@@ -39,7 +38,7 @@ k1 = 0.001                rate constant: number >= 0
 * At most two reactant molecules per reaction (coefficients sum to 2 or less); coefficients are positive integers.
 * `$S` marks a boundary species: used in the propensity, never changed.
 * Every species and rate constant must have a value. Errors are reported with line number, the line, and a description.
-* Reversible arrows are rejected (write two reactions). Reactions must have a name.
+* Reversible arrows are rejected (write two reactions). Reaction names are optional: unnamed reactions are called `J1`, `J2`, … by their position among the reactions (the third reaction is `J3`). If an explicit name collides with an automatic one you get a duplicate-name error on the later line.
 * Antimony import: the explicit mass-action form that Export writes (`J1: A + B -> C; k1*A*B`) is accepted as well as the bare constant name. Any other rate law is rejected.
 
 ## How it works (decisions worth knowing)
@@ -54,14 +53,14 @@ k1 = 0.001                rate constant: number >= 0
 ## Validation tab
 
 * **V1**: 1000 runs to the end time on the V1 panel; reports mean, variance, variance ÷ mean, histogram. PASS if variance ÷ mean is within 10% of 1 for every species whose mean is above 0 (species with mean 0 show n/a). Use the birth–death example for a model that should pass.
-* **V2**: export the model, run `python tellurium_ensemble.py model.ant --end T --step DT --runs 500`, upload the CSV. The platform runs 500 runs on the file's time grid and compares. z = (m₁ − m₂)/√(SD₁²/n₁ + SD₂²/n₂). PASS needs ≤ 1% of |z| above 3, no species with average z beyond ±1 (drift), and ≤ 2% of SD comparisons (z using the standard error of an SD) above 3. The 1% / ±1 / 2% thresholds are our choices for "almost all" and "no consistent drift"; adjust in `compareEnsembles` if you want them tighter.
-* **V3**: byte-for-byte CSV comparisons for same seed, different seed, a seed typed back in, and re-run from a saved seed, for single runs and ensembles. A model that fires no reactions fails the "different seeds differ" checks, because the seeds cannot be told apart.
+* **V2**: on the Validation tab, download `run_tellurium.py` (generated with your current model, end time, grid spacing and number of runs; the model is written inside the script, so it is the only file needed) and, if you want it, `model.ant` (the same model as plain Antimony text). Run `pip install tellurium matplotlib numpy`, then `python run_tellurium.py`. The script runs the Gillespie ensemble in Tellurium, prints mean and SD at the end time, plots mean ± 1 SD and saves `tellurium_ensemble.csv` in the same format as the platform's ensemble CSV. Run an ensemble on the platform with the same settings and compare by eye: two simulators never give exactly the same averages, so expect agreement within random noise, not identical numbers. There is no automatic PASS/FAIL for V2.
+* **V3**: byte-for-byte CSV comparisons (each check also shows its evidence: seeds, row counts, checksums, the first differing line, and an overlay plot of the two files) for same seed, different seed, a seed typed back in, and re-run from a saved seed, for single runs and ensembles. A model that fires no reactions fails the "different seeds differ" checks, because the seeds cannot be told apart.
 
 ## Status against the milestones
 
 * M1, M2, M4, M5 (parser, single run, ensembles, Antimony export) and the V1/V3 logic are covered by `test_core.js`.
 * M3 and the Validation tab UI are built; see the note below on what was and was not exercised in a real browser.
-* **Not done and cannot be done by code:** M7 (usability testing with two non-computer-scientist volunteers, README screenshots), and a real V2 comparison, which needs Tellurium output. `tellurium_ensemble.py` has not been run against Tellurium; the V2 logic is tested only against our own simulator's CSV output. The first real V2 run may need small tweaks (for example Tellurium's gillespie output grid options).
+* **Not done and cannot be done by code:** M7 (usability testing with two non-computer-scientist volunteers, README screenshots), and the V2 run itself. `run_tellurium.py` is generated and syntax-checked but has not been run against a real Tellurium install, so the first run may need small tweaks (for example Tellurium's gillespie output options).
 
 ## Suggested usability protocol (M7)
 
