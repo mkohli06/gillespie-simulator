@@ -141,13 +141,14 @@
     const paramUse = new Map();
     for (const r of reactions) {
       for (const t of r.reactants.concat(r.products)) {
+        const isReactant = r.reactants.indexOf(t) >= 0;
         if (paramUse.has(t.name)) {
           fail(r.line, '"' + t.name + '" is used as a rate constant on line ' + paramUse.get(t.name) + ' and as a species here');
           continue;
         }
         const u = speciesUse.get(t.name);
-        if (!u) speciesUse.set(t.name, { line: r.line, boundary: t.boundary });
-        else u.boundary = u.boundary || t.boundary;
+        if (!u) speciesUse.set(t.name, { line: r.line, boundary: t.boundary, asReactant: isReactant });
+        else { u.boundary = u.boundary || t.boundary; u.asReactant = u.asReactant || isReactant; }
       }
       if (speciesUse.has(r.rate)) {
         fail(r.line, '"' + r.rate + '" is used as a species on line ' + speciesUse.get(r.rate).line + ' and as a rate constant here');
@@ -158,7 +159,12 @@
 
     for (const [nm, u] of speciesUse) {
       const a = assigns.get(nm);
-      if (!a) fail(u.line, 'no initial value given for species "' + nm + '"');
+      if (!a && u.boundary && !u.asReactant) {
+        // a $ species that is only ever a product never enters a rate, so its amount cannot matter: use 0
+        assigns.set(nm, { value: 0, line: u.line });
+        warnings.push({ line: u.line, message: '$' + nm + ' is only ever a product, so its amount does not affect anything; using 0' });
+      }
+      else if (!a) fail(u.line, 'no initial value given for species "' + nm + '"');
       else if (!Number.isInteger(a.value) || a.value < 0) fail(a.line, 'initial value of species "' + nm + '" must be a whole number, 0 or more');
     }
     for (const [nm, ln] of paramUse) {

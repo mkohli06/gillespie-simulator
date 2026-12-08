@@ -56,6 +56,20 @@ test('unnamed reactions are numbered J1, J2, ... by position; named ones keep th
   ok(clash.errors.some(e => e.line === 2 && e.message.includes('already used')));
 });
 
+test('a $ species that is only a product needs no value; as a reactant it still does', () => {
+  const m = C.parseModel('$Xo -> S1; k1\nS1 -> S2; k2\nS2 -> $X1; k3\nXo=50\nS1=0\nS2=0\nk1=0.2\nk2=0.4\nk3=2\n');
+  ok(m.ok, JSON.stringify(m.errors));
+  eq(m.species.find(s => s.name === 'X1').init, 0); ok(m.species.find(s => s.name === 'X1').boundary);
+  ok(m.warnings.some(w => w.message.includes('X1')));
+  const cm = C.compileModel(m); const sim = new C.Simulation(cm, 3, 30); sim.advance(100000);
+  eq(sim.x[cm.names.indexOf('X1')], 0, 'boundary species must not change');
+  ok(C.parseModel(C.exportAntimony(m)).ok, 'export reloads');
+  const bad = C.parseModel('$Xo -> S1; k1\nS1=0\nk1=1\n');       // $Xo is a reactant: its value sets the rate
+  eq(bad.ok, false); ok(bad.errors[0].message.includes('"Xo"'));
+  const bad2 = C.parseModel('S2 -> X1; k3\nS2=1\nk3=1\n');          // plain species, no $: still required
+  eq(bad2.ok, false); ok(bad2.errors[0].message.includes('"X1"'));
+});
+
 console.log('Propensities');
 test('each of the four rate laws matches hand calculation', () => {
   const { cm } = build('J0: -> A; k0\nJ1: A -> ; k1\nJ2: A + B -> C; k2\nJ3: 2 A -> D; k3\nA=10\nB=4\nC=0\nD=0\nk0=2\nk1=0.5\nk2=0.1\nk3=0.2\n');
