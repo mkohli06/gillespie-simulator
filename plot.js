@@ -36,7 +36,7 @@
       this.view = null;
       this.full = null;
       this.sel = null;
-      this.m = { l: 64, r: 16, t: 34, b: 46 };
+      this.m = { l: 80, r: 18, t: 46, b: 60 };
       this._bind();
       if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.draw()).observe(canvas);
     }
@@ -120,7 +120,7 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, r.w, r.h);
       if (!this.data) {
-        ctx.fillStyle = '#6b7280'; ctx.font = '14px system-ui, sans-serif'; ctx.textAlign = 'center';
+        ctx.fillStyle = '#6b7280'; ctx.font = '17px system-ui, sans-serif'; ctx.textAlign = 'center';
         ctx.fillText('Press Run to see a trajectory here', r.w / 2, r.h / 2);
         return;
       }
@@ -129,17 +129,17 @@
       const Y = y => r.y + (1 - (y - v.y0) / (v.y1 - v.y0)) * r.ph;
 
       // grid + ticks
-      ctx.font = '12px system-ui, sans-serif'; ctx.lineWidth = 1;
+      ctx.font = '14px system-ui, sans-serif'; ctx.lineWidth = 1;
       ctx.strokeStyle = '#e5e7eb'; ctx.fillStyle = '#374151';
       ctx.textAlign = 'center';
       for (const t of niceTicks(v.x0, v.x1, Math.max(3, r.pw / 90))) {
         const px = Math.round(X(t)) + 0.5; ctx.beginPath(); ctx.moveTo(px, r.y); ctx.lineTo(px, r.y + r.ph); ctx.stroke();
-        ctx.fillText(fmt(t), px, r.y + r.ph + 16);
+        ctx.fillText(fmt(t), px, r.y + r.ph + 21);
       }
       ctx.textAlign = 'right';
       for (const t of niceTicks(v.y0, v.y1, Math.max(3, r.ph / 50))) {
         const py = Math.round(Y(t)) + 0.5; ctx.beginPath(); ctx.moveTo(r.x, py); ctx.lineTo(r.x + r.pw, py); ctx.stroke();
-        ctx.fillText(fmt(t), r.x - 8, py + 4);
+        ctx.fillText(fmt(t), r.x - 8, py + 5);
       }
       ctx.strokeStyle = '#9ca3af'; ctx.strokeRect(r.x + 0.5, r.y + 0.5, r.pw, r.ph);
 
@@ -150,22 +150,22 @@
       ctx.restore();
 
       // labels
-      ctx.fillStyle = '#111827'; ctx.textAlign = 'left'; ctx.font = '600 14px system-ui, sans-serif';
-      if (this.data.title) ctx.fillText(this.data.title, r.x, 20);
-      ctx.font = '12px system-ui, sans-serif'; ctx.fillStyle = '#374151'; ctx.textAlign = 'center';
-      if (this.data.xLabel) ctx.fillText(this.data.xLabel, r.x + r.pw / 2, r.h - 8);
-      if (this.data.yLabel) { ctx.save(); ctx.translate(14, r.y + r.ph / 2); ctx.rotate(-Math.PI / 2); ctx.fillText(this.data.yLabel, 0, 0); ctx.restore(); }
+      ctx.fillStyle = '#111827'; ctx.textAlign = 'left'; ctx.font = '600 17px system-ui, sans-serif';
+      if (this.data.title) ctx.fillText(this.data.title, r.x, 27);
+      ctx.font = '15px system-ui, sans-serif'; ctx.fillStyle = '#374151'; ctx.textAlign = 'center';
+      if (this.data.xLabel) ctx.fillText(this.data.xLabel, r.x + r.pw / 2, r.h - 10);
+      if (this.data.yLabel) { ctx.save(); ctx.translate(18, r.y + r.ph / 2); ctx.rotate(-Math.PI / 2); ctx.fillText(this.data.yLabel, 0, 0); ctx.restore(); }
 
       // legend
-      let lx = r.x + 8; const ly = r.y + 14;
+      let lx = r.x + 10; const ly = r.y + 20;
       ctx.textAlign = 'left';
       for (const s of this.data.series) {
         if (s.legend === false || !s.name) continue;
         const wText = ctx.measureText(s.name).width;
-        if (lx + wText + 30 > r.x + r.pw) break;
-        ctx.fillStyle = s.color; ctx.fillRect(lx, ly - 8, 14, 3 + (s.width || 1.6));
-        ctx.fillStyle = '#111827'; ctx.fillText(s.name, lx + 20, ly);
-        lx += wText + 36;
+        if (lx + wText + 36 > r.x + r.pw) break;
+        ctx.fillStyle = s.color; ctx.fillRect(lx, ly - 10, 18, 4 + Math.min(4, s.width || 1.6));
+        ctx.fillStyle = '#111827'; ctx.fillText(s.name, lx + 25, ly);
+        lx += wText + 46;
       }
 
       if (this.sel) {
@@ -215,28 +215,51 @@
     }
   }
 
-  // small histogram used by the V1 figure
-  function drawHistogram(canvas, hist, title, meanValue) {
+  // Histogram used by the V1 figures.
+  //   hist: {edges, counts}; meanValue: draws a red dashed line at the mean;
+  //   poisson: optional array of expected counts per bin (a Poisson with the same mean), drawn over the bars.
+  function drawHistogram(canvas, hist, title, meanValue, poisson) {
     const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-    const w = canvas.clientWidth || 320, h = canvas.clientHeight || 200;
+    const w = canvas.clientWidth || 340, h = canvas.clientHeight || 250;
     canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
     const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
-    const m = { l: 44, r: 10, t: 28, b: 32 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
-    const e = hist.edges, cmax = Math.max.apply(null, hist.counts) || 1, lo = e[0], hi = e[e.length - 1];
+    const m = { l: 56, r: 14, t: 56, b: 46 }, pw = w - m.l - m.r, ph = h - m.t - m.b;
+    const e = hist.edges, lo = e[0], hi = e[e.length - 1];
+    let cmax = Math.max.apply(null, hist.counts) || 1;
+    if (poisson) for (const v of poisson) if (v > cmax) cmax = v;
+    cmax *= 1.06;
     const X = x => m.l + (x - lo) / (hi - lo) * pw, Y = c => m.t + ph - c / cmax * ph;
     ctx.fillStyle = '#2563eb';
     hist.counts.forEach((c, i) => { const x0 = X(e[i]), x1 = X(e[i + 1]); ctx.fillRect(x0 + 0.5, Y(c), Math.max(1, x1 - x0 - 1), m.t + ph - Y(c)); });
-    ctx.strokeStyle = '#9ca3af'; ctx.strokeRect(m.l + 0.5, m.t + 0.5, pw, ph);
-    ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = '#374151'; ctx.textAlign = 'center';
-    for (const t of niceTicks(lo, hi, 5)) ctx.fillText(fmt(t), X(t), m.t + ph + 14);
+    ctx.strokeStyle = '#9ca3af'; ctx.lineWidth = 1; ctx.strokeRect(m.l + 0.5, m.t + 0.5, pw, ph);
+    ctx.font = '13px system-ui, sans-serif'; ctx.fillStyle = '#374151'; ctx.textAlign = 'center';
+    for (const t of niceTicks(lo, hi, 5)) ctx.fillText(fmt(t), X(t), m.t + ph + 17);
     ctx.textAlign = 'right';
-    for (const t of niceTicks(0, cmax, 3)) ctx.fillText(fmt(t), m.l - 5, Y(t) + 4);
-    if (meanValue !== undefined && isFinite(meanValue)) { ctx.strokeStyle = '#dc2626'; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(X(meanValue), m.t); ctx.lineTo(X(meanValue), m.t + ph); ctx.stroke(); ctx.setLineDash([]); }
-    ctx.textAlign = 'left'; ctx.font = '600 12px system-ui, sans-serif'; ctx.fillStyle = '#111827';
-    ctx.fillText(title, m.l, 17);
-    ctx.textAlign = 'center'; ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = '#374151';
-    ctx.fillText('final value (red line = mean)', m.l + pw / 2, h - 5);
+    for (const t of niceTicks(0, cmax, 3)) ctx.fillText(fmt(t), m.l - 6, Y(t) + 5);
+    // Poisson overlay: expected count in each bin, dots joined by a line
+    const ORANGE = '#ea580c';
+    if (poisson) {
+      ctx.strokeStyle = ORANGE; ctx.fillStyle = ORANGE; ctx.lineWidth = 2.2; ctx.beginPath();
+      poisson.forEach((v, i) => { const cx = X((e[i] + e[i + 1]) / 2), cy = Y(v); if (i) ctx.lineTo(cx, cy); else ctx.moveTo(cx, cy); });
+      ctx.stroke();
+      if (poisson.length <= 70) poisson.forEach((v, i) => { ctx.beginPath(); ctx.arc(X((e[i] + e[i + 1]) / 2), Y(v), 3.4, 0, 2 * Math.PI); ctx.fill(); });
+    }
+    if (meanValue !== undefined && isFinite(meanValue)) { ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 1.6; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(X(meanValue), m.t); ctx.lineTo(X(meanValue), m.t + ph); ctx.stroke(); ctx.setLineDash([]); }
+    // title and legend
+    ctx.textAlign = 'left'; ctx.font = '600 16px system-ui, sans-serif'; ctx.fillStyle = '#111827';
+    ctx.fillText(title, m.l, 21);
+    ctx.font = '13px system-ui, sans-serif';
+    let lx = m.l; const ly = 42;
+    if (poisson) {
+      ctx.strokeStyle = ORANGE; ctx.fillStyle = ORANGE; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(lx, ly - 4); ctx.lineTo(lx + 20, ly - 4); ctx.stroke();
+      ctx.beginPath(); ctx.arc(lx + 10, ly - 4, 3.4, 0, 2 * Math.PI); ctx.fill();
+      ctx.fillStyle = '#111827'; const t1 = 'Poisson, same mean'; ctx.fillText(t1, lx + 26, ly); lx += 26 + ctx.measureText(t1).width + 18;
+    }
+    ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 1.6; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(lx, ly - 4); ctx.lineTo(lx + 20, ly - 4); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#111827'; ctx.fillText('mean', lx + 26, ly);
+    ctx.textAlign = 'center'; ctx.fillStyle = '#374151'; ctx.font = '14px system-ui, sans-serif';
+    ctx.fillText('final value', m.l + pw / 2, h - 8);
   }
 
   root.StepPlot = StepPlot;

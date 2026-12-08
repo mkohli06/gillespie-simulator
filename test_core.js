@@ -178,6 +178,47 @@ test('V1: conserved default model reports n/a, not a crash', () => {
   const r = C.runToEnd(new C.EnsembleRunner(cm, { N: 20, grid: new Float64Array(0), seed: 3, tEnd: 500, keepFinals: true }));
   ok(['n/a', 'PASS', 'FAIL'].includes(C.v1Stats(cm, r.finals).rows[0].status));
 });
+const PATH3 = 'J1: $Xo -> S1; k1\nJ2: S1 -> S2; k2\nJ3: S2 -> $X1; k3\nXo=50\nX1=0\nS1=0\nS2=0\nk1=0.2\nk2=0.4\nk3=2\n';
+test('V1 mean check: expected means match the exact solutions; null when two-molecule reactions are present', () => {
+  const e = C.expectedMeans(build(BD).cm, 100);
+  near(e[0], 100 * (1 - Math.exp(-10)), 1e-6);
+  const P = build(PATH3).cm, t = 3, ep = C.expectedMeans(P, t);       // species order: Xo, S1, S2, X1
+  near(ep[1], 25 * (1 - Math.exp(-0.4 * t)), 1e-6);
+  near(ep[2], 5 - 6.25 * Math.exp(-0.4 * t) + 1.25 * Math.exp(-2 * t), 1e-6);
+  eq(ep[0], 50, 'boundary species must not change'); eq(ep[3], 0);
+  eq(C.expectedMeans(build(DEFAULT).cm, 100), null);
+});
+test('V1 mean check: PASS on a correct simulation, FAIL when the mean is wrong, rarely false-alarms', () => {
+  const { cm } = build(BD);
+  const r = C.runToEnd(new C.EnsembleRunner(cm, { N: 1000, grid: new Float64Array(0), seed: 3, tEnd: 100, keepFinals: true }));
+  const v = C.v1Stats(cm, r.finals, undefined, 100);
+  ok(v.meanChecked); eq(v.rows[0].meanStatus, 'PASS'); near(v.rows[0].expectedMean, 100 * (1 - Math.exp(-10)), 1e-6);
+  const bad = C.v1Stats(cm, r.finals.map(f => Array.from(f, x => x + 5)), undefined, 100);   // right spread, wrong mean
+  eq(bad.rows[0].meanStatus, 'FAIL'); eq(bad.overall, 'FAIL');
+  eq(C.v1Stats(build(DEFAULT).cm, [[100, 100, 0]], undefined, 10).meanChecked, false);
+  let fails = 0;                                              // 3 standard errors: about 0.3% false alarms
+  for (let sd = 1; sd <= 50; sd++) {
+    const rr = C.runToEnd(new C.EnsembleRunner(cm, { N: 1000, grid: new Float64Array(0), seed: sd * 101, tEnd: 100, keepFinals: true }));
+    if (C.v1Stats(cm, rr.finals, undefined, 100).rows[0].meanStatus !== 'PASS') fails++;
+  }
+  ok(fails <= 2, 'mean check failed ' + fails + ' of 50 correct simulations');
+});
+test('V1 mean check: the 3-step pathway passes both checks at its steady state', () => {
+  const { cm } = build(PATH3);
+  const r = C.runToEnd(new C.EnsembleRunner(cm, { N: 1000, grid: new Float64Array(0), seed: 5, tEnd: 30, keepFinals: true }));
+  const v = C.v1Stats(cm, r.finals, undefined, 30);
+  eq(v.overall, 'PASS', JSON.stringify(v.rows.map(x => [x.species, x.mean, x.expectedMean, x.ratio, x.status, x.meanStatus])));
+});
+test('Poisson overlay: expected bin counts agree with a hand calculation', () => {
+  const h = C.histogram([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  const e = C.poissonExpected(h.edges, 3, 1000);
+  near(e[0], 1000 * Math.exp(-3), 1e-9); near(e[3], 1000 * Math.exp(-3) * 27 / 6, 1e-9);
+  near(e.reduce((p, q) => p + q, 0), 1000, 1);
+  const wide = C.histogram(Array.from({ length: 201 }, (_, i) => i));
+  eq(wide.counts.length, 34); eq(wide.edges[1] - wide.edges[0], 6);   // 201 integers -> bins 6 integers wide
+  near(C.poissonExpected(wide.edges, 100, 1000).reduce((p, q) => p + q, 0), 1000, 0.5);
+  eq(C.poissonExpected(h.edges, 0, 1000), null);
+});
 test('V2: the Tellurium script is generated with the right settings and valid Python', () => {
   const ant = C.exportAntimony(build(DEFAULT).m);
   const src = C.telluriumScript({ tEnd: 60, dt: 0.5, runs: 500, antimony: ant });

@@ -11,10 +11,10 @@
   <h1>Stochastic Reaction Simulator</h1>
   <p>Write a reaction model, simulate it with the Gillespie algorithm, and see how much it varies from run to run. Everything runs in your browser; nothing is uploaded.</p>
 </header>
-<nav class="tabs" role="tablist">
-  <button id="tabSim" role="tab" aria-selected="true">Simulate</button>
-  <button id="tabVal" role="tab" aria-selected="false">Validation</button>
-</nav>
+<div class="viewbar">
+  <button class="btn" id="btnToggleVal" aria-expanded="false" aria-controls="viewVal">Show validation</button>
+  <span class="hint">The validation checks (V1–V3) open below the plot, on this page.</span>
+</div>
 
 <main>
 <div id="viewSim" class="view">
@@ -109,9 +109,9 @@ Values:     A = 100                 (species: whole number, 0 or more)
     <canvas id="plotCanvas" class="plot" aria-label="Plot of species against time"></canvas>
     <div class="toggles" id="speciesToggles"></div>
     <div class="row">
-      <label style="flex-direction:row;gap:6px;align-items:center;color:inherit;font-size:14px"><input type="radio" name="plotMode" value="single" checked> Single run</label>
-      <label style="flex-direction:row;gap:6px;align-items:center;color:inherit;font-size:14px"><input type="radio" name="plotMode" value="ensemble"> Ensemble</label>
-      <label style="flex-direction:row;gap:6px;align-items:center;color:inherit;font-size:14px"><input type="checkbox" id="chkOverlay"> Show individual runs</label>
+      <label style="flex-direction:row;gap:6px;align-items:center;color:inherit;font-size:16px"><input type="radio" name="plotMode" value="single" checked> Single run</label>
+      <label style="flex-direction:row;gap:6px;align-items:center;color:inherit;font-size:16px"><input type="radio" name="plotMode" value="ensemble"> Ensemble</label>
+      <label style="flex-direction:row;gap:6px;align-items:center;color:inherit;font-size:16px"><input type="checkbox" id="chkOverlay"> Show individual runs</label>
       <button class="btn" id="btnResetZoom">Reset zoom</button>
       <button class="btn" id="btnPng">Download PNG</button>
       <button class="btn" id="btnCsv" disabled>Download CSV</button>
@@ -121,10 +121,10 @@ Values:     A = 100                 (species: whole number, 0 or more)
   </section>
 </div>
 
-<div id="viewVal" class="view" hidden>
+<div id="viewVal" class="view" hidden aria-label="Validation">
   <section class="card">
     <h2>V1 · Steady-state spread</h2>
-    <p class="hint">Runs the model in the text box 1000 times and reports the mean and variance of each species’ final value. For a simple birth–death model the variance ÷ mean should be 1. PASS if it is within 10% of 1; species whose mean is 0 show “n/a”.</p>
+    <p class="hint">Runs the model in the text box 1000 times and reports the mean and variance of each species’ final value. Two checks. <b>Spread:</b> for a simple birth–death model the variance ÷ mean should be 1; PASS if it is within 10% of 1 (species whose mean is 0 show “n/a”). <b>Mean:</b> PASS if the simulated mean is within 3 standard errors of the exact expected mean at the end time (applied when every reaction has at most one reactant molecule). Each histogram has a Poisson distribution with the same mean drawn over the bars.</p>
     <div class="row">
       <label>End time <input id="v1End" type="number" min="0" step="any" value="100"></label>
       <button class="btn primary" id="btnV1">Run V1</button>

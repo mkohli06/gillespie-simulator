@@ -567,10 +567,13 @@
     let min = Infinity, max = -Infinity, allInt = true;
     for (const v of values) { if (v < min) min = v; if (v > max) max = v; if (!Number.isInteger(v)) allInt = false; }
     if (!values.length) return { edges: [0, 1], counts: [0] };
-    if (allInt && max - min <= 60) {
-      const counts = new Array(max - min + 1).fill(0);
-      for (const v of values) counts[v - min]++;
-      return { edges: Array.from({ length: counts.length + 1 }, (_, i) => min - 0.5 + i), counts };
+    if (allInt) {
+      // whole-number data: every bin is a whole number of integers wide (1 when the range is small),
+      // so no bin gets an extra integer and the bars are not artificially lumpy
+      const n = max - min + 1, w = n <= 61 ? 1 : Math.ceil(n / 40), nb = Math.ceil(n / w);
+      const counts = new Array(nb).fill(0);
+      for (const v of values) counts[Math.floor((v - min) / w)]++;
+      return { edges: Array.from({ length: nb + 1 }, (_, i) => min - 0.5 + i * w), counts };
     }
     if (min === max) return { edges: [min - 0.5, max + 0.5], counts: [values.length] };
     const nb = 30, w = (max - min) / nb, counts = new Array(nb).fill(0);
@@ -579,8 +582,74 @@
   }
 
   // V1: mean, variance, variance/mean of final values; pass if ratio within 10% of 1.
-  function v1Stats(cm, finals, tol) {
+  // Expected mean of every species at tEnd, from the mean-rate (ODE) equations dx/dt = S . a(x),
+  // integrated with RK4. For a network whose reactions all have zero or one reactant molecule this is
+  // EXACTLY the average of the stochastic simulation. With a two-molecule reaction it is not (the
+  // average depends on the spread), so we return null and the mean check is not applied.
+  function expectedMeans(cm, tEnd) {
+    let cSum = 0;
+    for (const r of cm.reactions) {
+      let n = 0; for (const st of r.rSt) n += st;
+      if (n > 1) return null;
+      cSum += r.c;
+    }
+    const nS = cm.nS, nR = cm.reactions.length;
+    const h0 = cSum > 0 ? 0.05 / cSum : tEnd;            // RK4 is stable far beyond this step
+    const steps = Math.max(200, Math.ceil(tEnd / h0));
+    if (steps > 5e6) return null;
+    const h = tEnd / steps;
+    let x = Float64Array.from(cm.init);
+    const f = (y, out) => {
+      out.fill(0);
+      for (let j = 0; j < nR; j++) {
+        const a = propensity(cm.reactions[j], y);
+        for (let i = 0; i < nS; i++) { const d = cm.stoich[i][j]; if (d !== 0) out[i] += d * a; }
+      }
+    };
+    const k1 = new Float64Array(nS), k2 = new Float64Array(nS), k3 = new Float64Array(nS), k4 = new Float64Array(nS), tmp = new Float64Array(nS);
+    for (let n = 0; n < steps; n++) {
+      f(x, k1);
+      for (let i = 0; i < nS; i++) tmp[i] = x[i] + 0.5 * h * k1[i];
+      f(tmp, k2);
+      for (let i = 0; i < nS; i++) tmp[i] = x[i] + 0.5 * h * k2[i];
+      f(tmp, k3);
+      for (let i = 0; i < nS; i++) tmp[i] = x[i] + h * k3[i];
+      f(tmp, k4);
+      for (let i = 0; i < nS; i++) x[i] += h / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]);
+    }
+    return x;
+  }
+
+  // Counts a Poisson(lambda) distribution predicts for each histogram bin, for n values.
+  // Our histogram bins whole numbers into bins of w integers (edges at k - 0.5 + i*w); the
+  // last bin includes its upper edge.
+  function poissonExpected(edges, lambda, n) {
+    if (!(lambda > 0) || !(n > 0)) return null;
+    const hi = Math.floor(edges[edges.length - 1]);
+    if (!(hi >= 0) || hi > 5e6) return null;
+    const cdf = new Float64Array(hi + 2);                 // cdf[k+1] = P(X <= k)
+    const lnL = Math.log(lambda);
+    let lnFact = 0, c = 0;
+    for (let k = 0; k <= hi; k++) {
+      if (k > 0) lnFact += Math.log(k);
+      c += Math.exp(k * lnL - lambda - lnFact);
+      cdf[k + 1] = c;
+    }
+    const F = k => (k < 0 ? 0 : cdf[Math.min(k, hi) + 1]);
+    const nb = edges.length - 1, out = [];
+    for (let i = 0; i < nb; i++) {
+      const kLo = Math.ceil(edges[i]);
+      const kHi = i === nb - 1 ? Math.floor(edges[i + 1]) : Math.ceil(edges[i + 1]) - 1;
+      out.push(kHi < kLo ? 0 : n * (F(kHi) - F(kLo - 1)));
+    }
+    return out;
+  }
+
+  // V1: variance / mean of the final value of each species, plus (if tEnd is given and the model
+  // allows it) a check that the mean matches the expected mean within 3 standard errors.
+  function v1Stats(cm, finals, tol, tEnd) {
     tol = tol === undefined ? 0.10 : tol;
+    const expected = tEnd > 0 ? expectedMeans(cm, tEnd) : null;
     const rows = [];
     for (let s = 0; s < cm.nS; s++) {
       if (cm.boundary[s]) continue;
@@ -589,11 +658,18 @@
       const variance = n > 1 ? vals.reduce((a, b) => a + (b - mean) * (b - mean), 0) / (n - 1) : 0;
       const ratio = mean > 0 ? variance / mean : NaN;
       const status = Number.isNaN(ratio) ? 'n/a' : (Math.abs(ratio - 1) <= tol ? 'PASS' : 'FAIL');
-      rows.push({ species: cm.names[s], mean, variance, ratio, status, hist: histogram(vals) });
+      let expectedMean = NaN, meanTol = NaN, meanStatus = 'n/a';
+      if (expected) {
+        expectedMean = expected[s];
+        meanTol = Math.max(3 * Math.sqrt(variance / n), 1e-9);   // 3 standard errors of the mean
+        meanStatus = Math.abs(mean - expectedMean) <= meanTol ? 'PASS' : 'FAIL';
+      }
+      rows.push({ species: cm.names[s], mean, variance, ratio, status, expectedMean, meanTol, meanStatus, hist: histogram(vals) });
     }
     const defined = rows.filter(r => r.status !== 'n/a');
-    const overall = defined.length === 0 ? 'N/A' : (defined.every(r => r.status === 'PASS') ? 'PASS' : 'FAIL');
-    return { rows, overall, n: finals.length };
+    const anyFail = rows.some(r => r.status === 'FAIL' || r.meanStatus === 'FAIL');
+    const overall = anyFail ? 'FAIL' : (defined.length === 0 ? 'N/A' : 'PASS');
+    return { rows, overall, n: finals.length, meanChecked: !!expected };
   }
 
   /* ------------------------------------------------------------------ */
@@ -786,7 +862,7 @@
     singleRunCSV, ensembleCSV, dateStamp,
     exportAntimony, modelsEqual,
     SeedStore, memoryStorage,
-    histogram, v1Stats, telluriumScript, buildV3Checks, csvSingle, csvEnsemble,
+    histogram, v1Stats, expectedMeans, poissonExpected, telluriumScript, buildV3Checks, csvSingle, csvEnsemble,
     fnv1a, compareText, parseCsvText
   };
 });
