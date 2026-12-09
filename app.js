@@ -555,7 +555,7 @@
   let v2Timer = null;
   ta.addEventListener('input', () => { clearTimeout(v2Timer); v2Timer = setTimeout(() => { if ($('v2Typed').open) v2BuildTyped(); }, 400); });
 
-  const zText = z => (z === Infinity || z === -Infinity ? '∞' : (Number.isNaN(z) ? '–' : z.toFixed(2)));
+  const zText = z => (typeof z !== 'number' || Number.isNaN(z) ? '–' : (isFinite(z) ? z.toFixed(2) : '∞'));
 
   // run the platform with the script's settings, then compare. `makeOther(platformStats, p)` returns the Tellurium side.
   async function v2Compare(makeOther) {
@@ -577,6 +577,10 @@
 
   function renderV2(out, r, info) {
     if (!r.ok) { out.appendChild(el('div', { class: 'msg bad', text: r.error })); return; }
+    if (typeof r.expectedBeyond3 !== 'number') {     // app.js and core.js are from different versions
+      out.appendChild(el('div', { class: 'msg bad', text: 'core.js is out of date: upload the latest core.js together with app.js, then reload the page (Ctrl+Shift+R).' }));
+      return;
+    }
     const { seed, p, other } = info, typedOnly = r.times.length === 1;
     out.appendChild(el('p', null, [document.createTextNode('Result: '), badge(r.pass ? 'PASS' : 'FAIL'), document.createTextNode(r.pass
       ? '  The platform agrees with Tellurium within sampling noise.'

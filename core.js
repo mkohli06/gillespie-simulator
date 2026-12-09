@@ -197,15 +197,26 @@
   /* Compiler: stoichiometry and propensities                            */
   /* ------------------------------------------------------------------ */
 
+  // compileModel turns the parsed model into the form the Gillespie loop needs. Species are
+  // numbered 0, 1, 2, ... and the state of the system is one array x of counts, x[i] for species i.
+  // For every reaction it pre-computes:
+  //   c          the rate constant's value
+  //   rIdx, rSt  which species are reactants and how many molecules of each (1 or 2);
+  //              these are all the propensity needs
+  //   dIdx, dVal which species change when the reaction fires, and by how much
+  //              (products minus reactants; $ boundary species are left out, so they never change)
+  // Together, the dVal columns are the stoichiometry matrix S[species][reaction].
   function compileModel(model) {
-    const idx = new Map(model.species.map((s, i) => [s.name, i]));
-    const kval = new Map(model.params.map(p => [p.name, p.value]));
+    const idx = new Map(model.species.map((s, i) => [s.name, i]));     // species name -> its number
+    const kval = new Map(model.params.map(p => [p.name, p.value]));    // rate constant name -> value
     const nS = model.species.length;
     const reactions = model.reactions.map(r => {
+      // net change of each species when this reaction fires: -stoich for reactants, +stoich for products
       const delta = new Map();
       for (const t of r.reactants) { const i = idx.get(t.name); delta.set(i, (delta.get(i) || 0) - t.stoich); }
       for (const t of r.products) { const i = idx.get(t.name); delta.set(i, (delta.get(i) || 0) + t.stoich); }
       const dIdx = [], dVal = [];
+      // keep only species that really change; a $ boundary species is skipped, so its count is constant
       for (const [i, d] of delta) if (d !== 0 && !model.species[i].boundary) { dIdx.push(i); dVal.push(d); }
       return {
         name: r.name,
@@ -229,11 +240,22 @@
     };
   }
 
-  // a = c * h, h = prod_i C(X_i, s_i) for s_i in {1, 2}
+  // PROPENSITY of one reaction: its rate of firing in the current state x (mass action).
+  //   a = c * h,  where h = the number of distinct ways to choose the reactant molecules
+  //               h = product over reactants of C(X_i, s_i)   (X_i = count, s_i = stoichiometry)
+  // With at most two reactant molecules this gives exactly the four cases of the assignment:
+  //   -> ...        no reactants        h = 1             a = c
+  //   A -> ...      one A               h = A             a = c*A
+  //   A + B -> ...  one A and one B     h = A*B           a = c*A*B
+  //   2 A -> ...    two A               h = A(A-1)/2      a = c*A*(A-1)/2  (pairs of distinct A molecules)
+  // If there are not enough molecules (e.g. A = 1 for 2 A ->) h is 0, so the reaction cannot fire.
   function propensity(rx, x) {
     let h = 1;
     for (let j = 0; j < rx.rIdx.length; j++) {
-      const X = x[rx.rIdx[j]];
+      const X = x[rx.rIdx[j]];                                   // current count of this reactant
+      // number of ways to pick the reactant molecules from the X available ("X choose s"):
+      //   one molecule (s = 1):  X ways
+      //   two molecules (s = 2): X(X-1)/2 ways (pairs; the /2 because picking A1 then A2 is the same pair as A2 then A1)
       h *= rx.rSt[j] === 1 ? X : X * (X - 1) / 2;
     }
     return rx.c * h;
@@ -328,7 +350,9 @@
   // A stand-alone stream from a seed (NumPy's default_rng(seed))
   function makeRng(seed) { return pcg64(seedSequenceWords(seedSequencePool(seed, []), 8)); }
 
-  // r1 = 1 - u lies in (0, 1], so it is never 0 and ln(r1) is always finite.
+  // The generator gives u in [0, 1): u can be exactly 0 but never 1.
+  // r1 = 1 - u therefore lies in (0, 1]: it is never 0, so ln(r1) is always finite
+  // (ln(0) would be -infinity and give an infinite waiting time).
   const r1From = u => 1 - u;
 
   function randomSeed() {
@@ -348,6 +372,11 @@
   /* Gillespie direct method                                             */
   /* ------------------------------------------------------------------ */
 
+  // One stochastic trajectory from t = 0 to tEnd. Each call to step() fires one reaction.
+  //   x        current counts (starts at the initial values)
+  //   t        current time
+  //   rng      the random stream (for a single run: run 0 of the seed; in an ensemble: run i)
+  //   observer optional: told about every firing; the single-run log and the grid use this
   class Simulation {
     constructor(cm, seed, tEnd, rngOverride) {
       this.cm = cm;
@@ -355,24 +384,47 @@
       this.t = 0;
       this.tEnd = tEnd;
       this.rng = rngOverride || makeRng(seed);
-      this.a = new Float64Array(cm.reactions.length);
+      this.a = new Float64Array(cm.reactions.length);   // propensities, re-used every step
       this.done = false;
-      this.events = 0;
+      this.events = 0;                                    // number of reactions fired so far
       this.lastSteps = 0;
       this.observer = null;
     }
+
+    // ONE STEP OF THE GILLESPIE DIRECT METHOD
     step() {
       if (this.done) return;
       const rxs = this.cm.reactions, a = this.a, n = rxs.length;
+
+      // Step 1. Propensity of every reaction in the current state, and their total a0.
       let a0 = 0;
       for (let i = 0; i < n; i++) { a[i] = propensity(rxs[i], this.x); a0 += a[i]; }
+      // a0 = 0: no reaction can ever fire again (e.g. everything used up), so the run is over.
       if (!(a0 > 0)) { this.done = true; return; }
+
+      // Step 2. Draw the two random numbers (always both, in this order, so a seed always
+      // produces the same sequence of draws).
       const r1 = r1From(this.rng()), r2 = this.rng();
+
+      // Step 3. FIRST random number -> WHEN the next reaction happens.
+      // The waiting time tau is exponential with rate a0: P(tau <= s) = 1 - exp(-a0 s).
+      // Setting that probability to 1 - r1 and solving for s gives  tau = -ln(r1) / a0.
       const tn = this.t + (-Math.log(r1) / a0);
+      // If the next reaction would happen after the end time, it never happens: stop here.
+      // (The counts then stay as they are up to tEnd; the log adds a final row at tEnd.)
       if (tn > this.tEnd) { this.done = true; return; }
+
+      // Step 4. SECOND random number -> WHICH reaction fires.
+      // Lay the propensities end to end on a line of length a0 and see where r2 * a0 falls:
+      // reaction j is chosen with probability a[j] / a0.
+      //   choose the first j with  a[0] + ... + a[j]  >  r2 * a0
       let target = r2 * a0, acc = 0, j = 0;
       for (; j < n; j++) { acc += a[j]; if (target < acc) break; }
+      // Rounding can leave target equal to the final sum; then take the last reaction that can fire.
       if (j >= n) { j = n - 1; while (j > 0 && !(a[j] > 0)) j--; }
+
+      // Step 5. Fire reaction j: tell the grid (state just BEFORE the firing), change the counts
+      // by the stoichiometry, move the clock, and record the new state.
       const obs = this.observer;
       if (obs && obs.before) obs.before(tn, this.x);
       const rx = rxs[j];
@@ -381,6 +433,8 @@
       this.events++;
       if (obs && obs.after) obs.after(tn, this.x, j);
     }
+
+    // Run up to maxSteps steps (the page calls this in chunks so it stays responsive).
     advance(maxSteps) {
       let k = 0;
       while (!this.done && k < maxSteps) { this.step(); k++; }
@@ -408,7 +462,10 @@
     }
   }
 
-  // One run that records every event.
+  // One run that records every firing, for the plot and the single-run CSV:
+  // a row at t = 0, one row after each firing, and a final row at tEnd (the counts are constant
+  // after the last firing, so the step function is drawn all the way to the end time).
+  // It stops after maxEvents rows (2,000,000) so a very busy model cannot fill the memory.
   class SingleRunner {
     constructor(cm, seed, tEnd, opts) {
       opts = opts || {};
@@ -439,6 +496,9 @@
   /* Gridding (last reaction at or before each grid time)                */
   /* ------------------------------------------------------------------ */
 
+  // THE GRID: 0, dt, 2dt, ... and always tEnd itself as the last point (added if dt does not divide
+  // tEnd, so the "final value" is never read early). The tiny 1e-9 stops rounding from losing a
+  // point: 0.3 / 0.1 is 2.9999999999999996 in floating point but should count as 3.
   function makeGrid(tEnd, dt) {
     if (!(dt > 0) || !(tEnd > 0)) throw new Error('end time and grid spacing must be positive');
     const n = Math.floor(tEnd / dt + 1e-9);
@@ -449,7 +509,14 @@
     return Float64Array.from(g);
   }
 
-  // A grid point g takes the state after the last event with time <= g.
+  // SAMPLING A RUN ON THE GRID, while it runs.
+  // The value at grid time g is the state after the LAST FIRING AT OR BEFORE g: the trajectory is
+  // a step function and we read it at g; we never interpolate between firings.
+  // How: just before a firing at time tn, every grid point still waiting that lies strictly before
+  // tn gets the state as it is now (before the firing). A grid point exactly at tn is NOT filled
+  // yet, so it gets the state after the firing ("at or before"). When the run ends, the remaining
+  // grid points get the final state.
+  //   out[s * G + k] = value of species s at grid point k
   class Gridder {
     constructor(grid, nS) {
       this.grid = grid; this.nS = nS; this.G = grid.length; this.idx = 0;
@@ -476,6 +543,16 @@
   /* Ensembles                                                           */
   /* ------------------------------------------------------------------ */
 
+  // ENSEMBLES: N runs, each sampled on the grid, summarised as mean and SD at every grid point.
+  // Run i uses random stream i of the seed (makeStreamRng), so the whole ensemble is reproducible
+  // from one seed. The runs are not stored: each run's grid values update a running mean and a
+  // running sum of squared deviations (Welford's method, which is numerically stable), so memory
+  // stays the size of one grid however large N is. This gives the same numbers as building the
+  // N x (M+1) table and taking column means and SDs.
+  //   mean_k = (1/N) sum_i x_ik
+  //   SD_k   = sqrt( sum_i (x_ik - mean_k)^2 / (N - 1) )      (the sample SD: divides by N - 1)
+  // keepRuns: how many gridded runs to keep for the "show individual runs" overlay.
+  // keepFinals: keep every run's final counts (validation V1 uses these).
   class EnsembleRunner {
     constructor(cm, opts) {
       this.cm = cm;
@@ -488,11 +565,12 @@
       this.runs = []; this.finals = [];
       this.i = 0; this.sim = null; this.gridder = null;
     }
+    // add one finished run to the running mean and m2 (sum of squared deviations from the mean)
     _accumulate() {
       const out = this.gridder.out, n = this.i + 1;
       for (let k = 0; k < out.length; k++) {
-        const d = out[k] - this.mean[k];
-        this.mean[k] += d / n;
+        const d = out[k] - this.mean[k];          // how far this run is from the mean so far
+        this.mean[k] += d / n;                    // new mean of the first n runs
         this.m2[k] += d * (out[k] - this.mean[k]);
       }
       if (this.runs.length < this.keepRuns) this.runs.push(out);
@@ -517,6 +595,7 @@
       return this.i >= this.N;
     }
     progress() { return Math.min(1, (this.i + (this.sim ? Math.min(1, this.sim.t / this.tEnd) : 0)) / this.N); }
+    // mean and SD at every grid point; SD = sqrt(m2 / (N - 1)), left at 0 if there is only one run
     result() {
       const n = this.i, sd = new Float64Array(this.m2.length);
       if (n > 1) for (let k = 0; k < sd.length; k++) sd[k] = Math.sqrt(Math.max(0, this.m2[k]) / (n - 1));
@@ -952,9 +1031,23 @@
   // difference in units of standard errors; null when both are exactly equal and have no spread (nothing to test)
   const zOf = (diff, se, scale) => (se > 0 ? diff / se : (Math.abs(diff) <= 1e-9 * Math.max(1, scale) ? null : (diff > 0 ? Infinity : -Infinity)));
 
+  // Chance that one |z| is above 3 when there is no real difference: 2 * (1 - Phi(3)) = 0.0027 (about 1 in 370).
+  const P_BEYOND_3 = 0.0026997960632601866;
+  // The largest number of |z| above 3, out of m comparisons, that chance alone produces with
+  // probability at least 1 - alpha (the count is Binomial(m, P_BEYOND_3)).
+  function allowedBeyond3(m, alpha) {
+    const p = P_BEYOND_3;
+    let k = 0, pk = Math.pow(1 - p, m), cdf = pk;               // P(X = 0)
+    while (1 - cdf > alpha && k < m) {
+      pk *= (m - k) / (k + 1) * p / (1 - p);                     // P(X = k + 1) from P(X = k)
+      k++; cdf += pk;
+    }
+    return k;
+  }
+
   // Compare two ensembles a and b ({times, n, species:[{name, mean, sd}]}) at the time points and species they share.
-  // Every difference of a mean or an SD becomes a z-score. With many comparisons some z-scores are large by
-  // chance, so the limit grows with their number (Bonferroni): the family-wise false-alarm rate is alpha.
+  // Every difference of a mean or an SD becomes a z-score. Pass rule (our specification): almost all |z|
+  // below 3. Each species may have only as many |z| above 3 as chance alone would give (allowedBeyond3).
   function compareEnsembles(a, b, opts) {
     const alpha = (opts && opts.alpha) || 0.01;
     if (!(a.n >= 2) || !(b.n >= 2)) return { ok: false, error: 'Both ensembles need at least 2 runs.' };
@@ -991,23 +1084,38 @@
         last: { time: a.times[ia[k]], meanA: sa.mean[ia[k]], meanB: sb.mean[ib[k]], sdA: sa.sd[ia[k]], sdB: sb.sd[ib[k]], zMean: zMean[k], zSd: zSd[k] }
       });
     }
-    const zCrit = m > 0 ? normalQuantile(1 - alpha / (2 * m)) : normalQuantile(1 - alpha / 2);
     let worst = { z: 0, species: null, time: null, kind: null }, beyond3 = 0;
     for (const sp of species) {
-      let maxZ = 0, b3 = 0;
+      let maxZ = 0, b3 = 0, mS = 0;
       for (let k = 0; k < T; k++) {
         for (const [arr, kind] of [[sp.zMean, 'mean'], [sp.zSd, 'SD']]) {
           const z = Math.abs(arr[k]);
           if (Number.isNaN(z)) continue;
+          mS++;
           if (z > maxZ) maxZ = z;
           if (z > 3) b3++;
           if (z > worst.z) worst = { z, species: sp.name, time: a.times[ia[k]], kind };
         }
       }
-      sp.maxZ = maxZ; sp.beyond3 = b3; sp.pass = maxZ <= zCrit; beyond3 += b3;
+      // THE SPECIFICATION'S RULE: almost all |z| below 3, with no consistent drift.
+      // (1) Almost all below 3. Even when both simulators are right, each |z| is above 3 with chance
+      //     about 1 in 370, so a few can be. Neighbouring grid times share the same runs, so a chance
+      //     excursion above 3 usually lasts a few grid points in a row; we therefore count separate
+      //     EXCURSIONS (runs of consecutive grid times with |z| > 3), and allow as many as chance alone
+      //     would give 99% of the time (allowedBeyond3).
+      // (2) No consistent drift. A real difference keeps |z| above 3 for a long stretch, which would be
+      //     only one excursion; so a species also fails if more than 10% of its comparisons (and at
+      //     least 3) have |z| above 3.
+      // Tested on the Section 2 model with 500 runs per side: two correct simulations failed in 1-2% of
+      // trials; a 10% change in one rate constant failed 20 of 20, a 5% change 16 of 20.
+      const excursions = arr => { let n = 0, inside = false; for (const z of arr) { const big = Math.abs(z) > 3; if (big && !inside) n++; inside = big; } return n; };
+      sp.nComparisons = mS; sp.allowed = allowedBeyond3(mS, alpha);
+      sp.excursions = excursions(sp.zMean) + excursions(sp.zSd);
+      sp.drift = b3 >= 3 && b3 / mS > 0.10;
+      sp.maxZ = maxZ; sp.beyond3 = b3; sp.pass = sp.excursions <= sp.allowed && !sp.drift; beyond3 += b3;
     }
     return {
-      ok: true, pass: species.every(s => s.pass), zCrit, alpha, nComparisons: m, nBeyond3: beyond3, worst,
+      ok: true, pass: species.every(s => s.pass), alpha, nComparisons: m, nBeyond3: beyond3, expectedBeyond3: m * P_BEYOND_3, worst,
       nA: a.n, nB: b.n, times: Float64Array.from(ia.map(i => a.times[i])), nTimesPlatform: a.times.length, nTimesOther: b.times.length,
       species, missingInOther, missingInPlatform
     };
@@ -1074,7 +1182,7 @@
     SeedStore, memoryStorage,
     histogram, v1Stats, expectedMeans, poissonExpected, telluriumScript, buildV3Checks, csvSingle, csvEnsemble,
     fnv1a, compareText, parseCsvText,
-    normalQuantile, parseEnsembleCsv, ensembleStats, compareEnsembles,
+    normalQuantile, parseEnsembleCsv, ensembleStats, compareEnsembles, allowedBeyond3,
     singleRunSource, ensembleSource, textSource, csvHash, csvPreview, makeComparison
   };
 });

@@ -310,8 +310,9 @@ test('V2: normal quantile, CSV reading and species/time matching', () => {
 test('V2: two correct simulations agree; a 30% change in a rate constant is caught', () => {
   const a = ensStats(SEC2(2), 11, 300, 50, 10);
   const same = C.compareEnsembles(a, ensStats(SEC2(2), 12, 300, 50, 10));
-  ok(same.ok && same.pass, 'same model should pass; worst z ' + same.worst.z + ' limit ' + same.zCrit);
-  ok(same.zCrit > 3 && same.nComparisons > 20);
+  ok(same.ok && same.pass, 'same model should pass; worst z ' + same.worst.z);
+  ok(same.nComparisons > 20 && same.species.every(sp => sp.excursions <= sp.allowed && !sp.drift));
+  eq(C.allowedBeyond3(2, 0.01), 0); eq(C.allowedBeyond3(800, 0.01), 6);       // Binomial(m, 0.0027) at 99%
   eq(C.compareEnsembles(a, a).worst.z, 0, 'an ensemble agrees with itself exactly');
   const diff = C.compareEnsembles(a, ensStats(SEC2(2.6), 13, 300, 50, 10));
   ok(diff.ok && !diff.pass, 'k4 +30% must fail'); eq(diff.species.find(s => s.name === 'A').pass, false);
