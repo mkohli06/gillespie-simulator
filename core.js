@@ -240,44 +240,96 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Seeded random numbers                                               */
+  /* Seeded random numbers: NumPy's SeedSequence + PCG64                 */
   /* ------------------------------------------------------------------ */
+  // One user seed controls every run. SeedSequence hashes the seed together with a "spawn key"
+  // (the run number) into 128 bits of starting state for a PCG64 generator, so run i gets its own
+  // random stream and the streams are independent of one another. The same seed always gives the
+  // same streams. These are the same algorithms NumPy uses, so run i here produces exactly the
+  // numbers that
+  //     np.random.Generator(np.random.PCG64(np.random.SeedSequence(seed).spawn(n)[i])).random()
+  // produces in Python (checked against NumPy in test_core.js).
 
-  function splitmix32(a) {
-    return function () {
-      a |= 0; a = (a + 0x9e3779b9) | 0;
-      let t = a ^ (a >>> 16);
-      t = Math.imul(t, 0x21f0aaad);
-      t = t ^ (t >>> 15);
-      t = Math.imul(t, 0x735a2d97);
-      return (t = t ^ (t >>> 15)) >>> 0;
+  const SS_INIT_A = 0x43b0d7e5, SS_MULT_A = 0x931e8875, SS_INIT_B = 0x8b51f9dd, SS_MULT_B = 0x58f38ded;
+  const SS_MIX_L = 0xca01f9dd, SS_MIX_R = 0x4973f715;
+
+  // a whole number -> little-endian 32-bit words (0 -> [0])
+  function uint32Words(n) {
+    if (n === 0) return [0];
+    const w = [];
+    while (n > 0) { const lo = n % 4294967296; w.push(lo); n = (n - lo) / 4294967296; }
+    return w;
+  }
+
+  // SeedSequence: mix the entropy (the seed) and the spawn key into a pool of four 32-bit words
+  function seedSequencePool(entropy, spawnKey) {
+    const run = uint32Words(entropy), spawn = [];
+    for (const k of spawnKey) for (const w of uint32Words(k)) spawn.push(w);
+    if (spawn.length > 0) while (run.length < 4) run.push(0);   // pad so a spawn key can never collide with seed words
+    const ent = run.concat(spawn);
+    let hc = SS_INIT_A;
+    const hashmix = v => { v = (v ^ hc) >>> 0; hc = Math.imul(hc, SS_MULT_A) >>> 0; v = Math.imul(v, hc) >>> 0; return (v ^ (v >>> 16)) >>> 0; };
+    const mix = (x, y) => { const r = (Math.imul(SS_MIX_L, x) - Math.imul(SS_MIX_R, y)) >>> 0; return (r ^ (r >>> 16)) >>> 0; };
+    const pool = [0, 0, 0, 0];
+    for (let i = 0; i < 4; i++) pool[i] = hashmix(i < ent.length ? ent[i] : 0);
+    for (let s = 0; s < 4; s++) for (let d = 0; d < 4; d++) if (s !== d) pool[d] = mix(pool[d], hashmix(pool[s]));
+    for (let s = 4; s < ent.length; s++) for (let d = 0; d < 4; d++) pool[d] = mix(pool[d], hashmix(ent[s]));
+    return pool;
+  }
+
+  // n 32-bit output words from the pool (what the generator is started from)
+  function seedSequenceWords(pool, n) {
+    let hc = SS_INIT_B;
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      let d = (pool[i % 4] ^ hc) >>> 0;
+      hc = Math.imul(hc, SS_MULT_B) >>> 0;
+      d = Math.imul(d, hc) >>> 0;
+      out.push((d ^ (d >>> 16)) >>> 0);
+    }
+    return out;
+  }
+
+  // PCG64 (XSL-RR 128/64). The 128-bit state is held as eight 16-bit limbs so the multiply stays exact.
+  const PCG_MULT = 0x2360ED051FC65DA44385DF649FCCF645n, MASK128 = (1n << 128n) - 1n;
+  const PCG_M16 = (() => { const m = []; for (let k = 0; k < 8; k++) m.push(Number((PCG_MULT >> BigInt(16 * k)) & 0xffffn)); return m; })();
+
+  function pcg64(words) {                    // words: 8 uint32 = four uint64, little-endian
+    const u64 = k => (BigInt(words[2 * k + 1]) << 32n) | BigInt(words[2 * k]);
+    const initstate = (u64(0) << 64n) | u64(1), initseq = (u64(2) << 64n) | u64(3);
+    const inc = ((initseq << 1n) | 1n) & MASK128;
+    let st = inc;                                                  // first step from state 0
+    st = (st + initstate) & MASK128;
+    st = (st * PCG_MULT + inc) & MASK128;                          // second step
+    const s = new Float64Array(8), c = new Float64Array(8), t = new Float64Array(8), m = PCG_M16;
+    for (let k = 0; k < 8; k++) { s[k] = Number((st >> BigInt(16 * k)) & 0xffffn); c[k] = Number((inc >> BigInt(16 * k)) & 0xffffn); }
+    return function next() {
+      // state = state * M + inc  (mod 2^128)
+      let carry = 0;
+      for (let k = 0; k < 8; k++) {
+        let acc = carry + c[k];
+        for (let i = 0; i <= k; i++) acc += s[i] * m[k - i];
+        const q = Math.floor(acc / 65536);
+        t[k] = acc - q * 65536; carry = q;
+      }
+      for (let k = 0; k < 8; k++) s[k] = t[k];
+      // output: rotate (high 64 bits xor low 64 bits) right by the top 6 bits of the state
+      let lo = (((s[1] ^ s[5]) << 16) | (s[0] ^ s[4])) >>> 0, hi = (((s[3] ^ s[7]) << 16) | (s[2] ^ s[6])) >>> 0;
+      let r = s[7] >>> 10;
+      if (r >= 32) { const tmp = lo; lo = hi; hi = tmp; r -= 32; }
+      if (r > 0) { const nlo = ((lo >>> r) | (hi << (32 - r))) >>> 0, nhi = ((hi >>> r) | (lo << (32 - r))) >>> 0; lo = nlo; hi = nhi; }
+      return (hi * 2097152 + (lo >>> 11)) / 9007199254740992;     // top 53 bits as a number in [0, 1)
     };
   }
 
-  // sfc32 seeded through splitmix32. Returns uniform numbers in [0, 1).
-  function makeRng(seed) {
-    const sm = splitmix32(seed >>> 0);
-    let a = sm(), b = sm(), c = sm(), d = sm();
-    const next = function () {
-      a |= 0; b |= 0; c |= 0; d |= 0;
-      let t = (((a + b) | 0) + d) | 0;
-      d = (d + 1) | 0;
-      a = b ^ (b >>> 9);
-      b = (c + (c << 3)) | 0;
-      c = (c << 21) | (c >>> 11);
-      c = (c + t) | 0;
-      return (t >>> 0) / 4294967296;
-    };
-    for (let i = 0; i < 12; i++) next();
-    return next;
-  }
+  // The random stream for run number \`run\` (0, 1, 2, ...) of the seed. A single run uses run 0,
+  // so it is identical to the first run of any ensemble with the same seed.
+  function makeStreamRng(seed, run) { return pcg64(seedSequenceWords(seedSequencePool(seed, [run]), 8)); }
+  // A stand-alone stream from a seed (NumPy's default_rng(seed))
+  function makeRng(seed) { return pcg64(seedSequenceWords(seedSequencePool(seed, []), 8)); }
 
   // r1 = 1 - u lies in (0, 1], so it is never 0 and ln(r1) is always finite.
   const r1From = u => 1 - u;
-
-  function deriveSeed(master, i) {
-    return splitmix32(((master >>> 0) ^ Math.imul(i + 1, 0x9e3779b1)) >>> 0)() >>> 0;
-  }
 
   function randomSeed() {
     if (typeof crypto !== 'undefined' && crypto.getRandomValues) return crypto.getRandomValues(new Uint32Array(1))[0];
@@ -288,7 +340,7 @@
   function parseSeed(str) {
     const s = String(str === undefined || str === null ? '' : str).trim();
     if (s === '') return { ok: true, value: null };
-    if (!/^\d+$/.test(s) || Number(s) > 4294967295) return { ok: false, error: 'The seed must be a whole number from 0 to 4294967295 (or left blank).' };
+    if (!/^\d+$/.test(s) || Number(s) > Number.MAX_SAFE_INTEGER) return { ok: false, error: 'The seed must be a whole number from 0 to 9007199254740991 (or left blank).' };
     return { ok: true, value: Number(s) };
   }
 
@@ -362,7 +414,7 @@
       opts = opts || {};
       this.cm = cm; this.seed = seed; this.tEnd = tEnd;
       this.maxEvents = opts.maxEvents || 2000000;
-      this.sim = new Simulation(cm, seed, tEnd, opts.rng);
+      this.sim = new Simulation(cm, seed, tEnd, opts.rng || makeStreamRng(seed, 0));   // run 0 of the seed
       this.log = new EventLog(cm.nS);
       this.log.push(0, this.sim.x);
       this.truncated = false;
@@ -450,7 +502,7 @@
       let budget = maxSteps;
       while (budget > 0 && this.i < this.N) {
         if (!this.sim) {
-          this.sim = new Simulation(this.cm, deriveSeed(this.seed, this.i), this.tEnd);
+          this.sim = new Simulation(this.cm, this.seed, this.tEnd, makeStreamRng(this.seed, this.i));   // run i of the seed
           this.gridder = new Gridder(this.grid, this.cm.nS);
           this.sim.observer = this.gridder;
         }
@@ -890,7 +942,7 @@
 
   return {
     parseModel, summarizeModel, compileModel, propensity, massActionLaw,
-    makeRng, r1From, deriveSeed, randomSeed, parseSeed,
+    makeRng, makeStreamRng, seedSequencePool, seedSequenceWords, r1From, randomSeed, parseSeed,
     Simulation, SingleRunner, EventLog, Gridder, gridTrajectory, makeGrid, EnsembleRunner, runToEnd,
     singleRunCSV, ensembleCSV, dateStamp,
     exportAntimony, modelsEqual,

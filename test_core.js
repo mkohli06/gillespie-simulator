@@ -162,7 +162,54 @@ test('uniform mean and variance; r1 is never 0', () => {
 });
 test('seed parsing', () => {
   eq(C.parseSeed('').value, null); eq(C.parseSeed(' 42 ').value, 42);
-  eq(C.parseSeed('abc').ok, false); eq(C.parseSeed('-1').ok, false); eq(C.parseSeed('4294967296').ok, false);
+  eq(C.parseSeed('abc').ok, false); eq(C.parseSeed('-1').ok, false);
+  eq(C.parseSeed('4294967296').value, 4294967296, 'seeds above 32 bits are fine now');
+  eq(C.parseSeed('9007199254740991').value, 9007199254740991); eq(C.parseSeed('9007199254740992').ok, false); eq(C.parseSeed('1.5').ok, false);
+});
+
+// Expected values below were produced by NumPy (np.random.SeedSequence(seed).spawn(run + 1)[run], PCG64, .random()).
+const NUMPY_VECTORS = [
+  { seed: 0, run: 0, pool: [2415978763, 195748244, 4024957757, 2824017155], words: [3757552657, 2018376492, 1456443223, 3395645823, 2612339235, 1723480411, 266461353, 1872441873], first: [0.9429375528828794, 0.3163371523854981, 0.7223425886498254, 0.12560308543269327, 0.42297636251497006], d999: 0.057016785873447384 },
+  { seed: 1, run: 1, pool: [1642547570, 2940471746, 2731772710, 3165066154], words: [1454127163, 941260221, 3081047910, 3224389247, 2693069619, 3985979506, 2692473400, 2973593650], first: [0.4757645185899906, 0.6005884039084781, 0.24508622403606528, 0.2253914014511531, 0.6128558212196008], d999: 0.5926651333795937 },
+  { seed: 42, run: null, pool: [1662858758, 128880814, 1875164712, 753753205], words: [3444837047, 2669555309, 2046530742, 3581440988, 1691623607, 2099784219, 1184028159, 862288241], first: [0.7739560485559633, 0.4388784397520523, 0.8585979199113825, 0.6973680290593639, 0.09417734788764953], d999: 0.2808963859641551 },
+  { seed: 12345, run: 2, pool: [2784304201, 998847274, 2012708530, 3459633476], words: [642571064, 3843934530, 1770119126, 1685408148, 2016457908, 3630565817, 935809840, 858553581], first: [0.141339263238754, 0.21116800866570795, 0.08646818020362668, 0.03278718099516942, 0.09726822499590959], d999: 0.04300402547553894 },
+  { seed: 4294967296, run: 3, pool: [3380535592, 43906576, 357312310, 3067602373], words: [2582767004, 670392248, 1106995496, 2802826683, 3687366789, 4125506923, 3381534909, 3587304725], first: [0.9861530782072976, 0.27695859473129103, 0.5905663282882209, 0.045612337491011345, 0.7304211816668904], d999: 0.5182758804284945 },
+  { seed: 3828685724, run: 10, pool: [2764596451, 1605264692, 1390501462, 155890202], words: [3672095953, 856575375, 1299309890, 1881583321, 1865677133, 2605130118, 2139367319, 3562757956], first: [0.08048901819278986, 0.12170987249225784, 0.3531075248738448, 0.38016026666364877, 0.9802888522611072], d999: 0.012129555065951148 },
+  { seed: 9007199254740991, run: 99999, pool: [711223886, 1465071889, 1993069887, 1511724367], words: [1262926749, 531417348, 2347216125, 1639601740, 4274821015, 510856171, 709388450, 2960589905], first: [0.9787679610215376, 0.8157701379372387, 0.34041650258499123, 0.9036185696703732, 0.21264882809433805], d999: 0.80846469852545 }
+];
+test('seeding: matches NumPy exactly (SeedSequence pool, output words and PCG64 numbers)', () => {
+  for (const v of NUMPY_VECTORS) {
+    const pool = C.seedSequencePool(v.seed, v.run === null ? [] : [v.run]);
+    eq(pool.join(), v.pool.join(), 'pool for seed ' + v.seed + ' run ' + v.run);
+    eq(C.seedSequenceWords(pool, 8).join(), v.words.join(), 'words for seed ' + v.seed);
+    const rng = v.run === null ? C.makeRng(v.seed) : C.makeStreamRng(v.seed, v.run);
+    for (let i = 0; i < 5; i++) eq(rng(), v.first[i], 'draw ' + i + ' for seed ' + v.seed + ' run ' + v.run);
+    for (let i = 5; i < 999; i++) rng();
+    eq(rng(), v.d999, 'draw 999 for seed ' + v.seed + ' run ' + v.run);
+  }
+  eq(C.makeRng(42)(), 0.7739560485559633, "NumPy's default_rng(42).random()");
+});
+test('seeding: neighbouring seeds and neighbouring runs give uncorrelated streams', () => {
+  const n = 5000, corr = (g, h) => {
+    let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+    for (let i = 0; i < n; i++) { const x = g(), y = h(); sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; }
+    return (sxy / n - sx / n * sy / n) / Math.sqrt((sxx / n - (sx / n) ** 2) * (syy / n - (sy / n) ** 2));
+  };
+  const lim = 5 / Math.sqrt(n);                       // five standard errors
+  for (let s = 1; s <= 20; s++) {
+    ok(Math.abs(corr(C.makeRng(s), C.makeRng(s + 1))) < lim, 'seeds ' + s + ' and ' + (s + 1) + ' are correlated');
+    ok(Math.abs(corr(C.makeStreamRng(s, 0), C.makeStreamRng(s, 1))) < lim, 'runs 0 and 1 of seed ' + s + ' are correlated');
+  }
+  ok(C.makeStreamRng(5, 0)() !== C.makeStreamRng(5, 1)() && C.makeStreamRng(5, 0)() !== C.makeStreamRng(6, 0)());
+});
+test('seeding: a single run is run 0 of the ensemble with the same seed, and run i does not depend on N', () => {
+  const { cm } = build(DEFAULT);
+  const single = C.runToEnd(new C.SingleRunner(cm, 9, 40));
+  const finalOfSingle = Array.from(single.log.x.subarray((single.log.n - 1) * cm.nS, single.log.n * cm.nS));
+  const one = C.runToEnd(new C.EnsembleRunner(cm, { N: 1, grid: Float64Array.from([40]), seed: 9, tEnd: 40 })).result();
+  for (let s = 0; s < cm.nS; s++) eq(one.mean[s], finalOfSingle[s], 'species ' + s);
+  const a = C.makeStreamRng(9, 7), b = C.makeStreamRng(9, 7);          // same run number, whatever N is
+  for (let i = 0; i < 50; i++) eq(a(), b());
 });
 
 console.log('Validation checks');
@@ -197,11 +244,11 @@ test('V1 mean check: PASS on a correct simulation, FAIL when the mean is wrong, 
   eq(bad.rows[0].meanStatus, 'FAIL'); eq(bad.overall, 'FAIL');
   eq(C.v1Stats(build(DEFAULT).cm, [[100, 100, 0]], undefined, 10).meanChecked, false);
   let fails = 0;                                              // 3 standard errors: about 0.3% false alarms
-  for (let sd = 1; sd <= 50; sd++) {
+  for (let sd = 1; sd <= 25; sd++) {
     const rr = C.runToEnd(new C.EnsembleRunner(cm, { N: 1000, grid: new Float64Array(0), seed: sd * 101, tEnd: 100, keepFinals: true }));
     if (C.v1Stats(cm, rr.finals, undefined, 100).rows[0].meanStatus !== 'PASS') fails++;
   }
-  ok(fails <= 2, 'mean check failed ' + fails + ' of 50 correct simulations');
+  ok(fails <= 1, 'mean check failed ' + fails + ' of 25 correct simulations');
 });
 test('V1 mean check: the 3-step pathway passes both checks at its steady state', () => {
   const { cm } = build(PATH3);

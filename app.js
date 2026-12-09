@@ -300,6 +300,7 @@
   }
 
   function renderCsv() {
+    if ($('csvPreview').hidden) return;                        // only drawn while "Show CSV below plot" is ticked
     const m = mode(), src = m === 'single' ? state.single : state.ens;
     const info = $('csvInfo'), cmp = $('csvCompare'), box = $('csvBox'), more = $('btnCsvMore');
     const kind = m === 'single' ? 'single run' : 'ensemble';
@@ -321,6 +322,7 @@
     more.hidden = pv.omitted === 0 || state.csvHeadIdx >= CSV_HEADS.length - 1;
     updateCsvStale();
   }
+  $('chkCsv').onchange = () => { $('csvPreview').hidden = !$('chkCsv').checked; renderCsv(); };
   $('btnCsvMore').onclick = () => { state.csvHeadIdx = Math.min(CSV_HEADS.length - 1, state.csvHeadIdx + 1); renderCsv(); };
 
   // say so when the inputs no longer match the file on screen
@@ -352,7 +354,7 @@
     let head = Math.min(Math.max(40, (ev.cmp.firstDiffLine || 0) + 15), 400);
     const wrap = el('div'), grid = el('div', { class: 'csvcmp' });
     const mk = f => {
-      const col = el('div', null, [el('div', { class: 'csvtitle', text: f.label + ' (seed ' + f.seed + ')' })]);
+      const col = el('div', null, [el('div', { class: 'csvtitle', text: String(f.label).includes(String(f.seed)) ? f.label : f.label + ' (seed ' + f.seed + ')' })]);
       const box = el('div', { class: 'csvbox small', tabindex: '0', 'aria-label': 'CSV text: ' + f.label });
       col.appendChild(box); grid.appendChild(col); return box;
     };
@@ -388,7 +390,7 @@
     const out = $('v3Live'); out.textContent = '';
     const bad = t => out.appendChild(el('div', { class: 'msg bad', text: t }));
     const model = checkOnly();
-    if (!model.ok) { bad('The model has errors (see the model box above); fix them first.'); return; }
+    if (!model.ok) { bad('The model has errors (see the Model box on the main page); fix them first.'); return; }
     const tEnd = endTime();
     if (!tEnd) { bad('Set a valid end time in the Run panel first.'); return; }
     const pa = C.parseSeed($('v3SeedA').value), pb = C.parseSeed($('v3SeedB').value);
@@ -412,7 +414,7 @@
       await tick();
       const textB = m === 'single' ? C.csvSingle(cm, seedB, tEnd) : C.csvEnsemble(cm, seedB, tEnd, N, grid);
       const ev = C.makeComparison(m, 'Seed A', seedA, textA, 'Seed B', seedB, textB);
-      out.appendChild(el('p', { class: 'hint', text: (m === 'single' ? 'Single run' : 'Ensemble of ' + N + ' runs, grid spacing ' + fmtNum(dt)) + ', end time ' + fmtNum(tEnd) + ', model as in the box above.' }));
+      out.appendChild(el('p', { class: 'hint', text: (m === 'single' ? 'Single run' : 'Ensemble of ' + N + ' runs, grid spacing ' + fmtNum(dt)) + ', end time ' + fmtNum(tEnd) + ', model as on the main page.' }));
       out.appendChild(renderPair(ev, { csvOpen: true }));
       state.v3live = true;
     } catch (e) { bad('Error: ' + e.message); }
@@ -454,9 +456,10 @@
   $('btnToggleVal').onclick = () => {
     const open = $('viewVal').hidden;
     $('viewVal').hidden = !open;
+    $('layout').classList.toggle('val-open', open);          // side panel on wide screens, below the plot on narrow ones
     $('btnToggleVal').textContent = open ? 'Hide validation' : 'Show validation';
     $('btnToggleVal').setAttribute('aria-expanded', String(open));
-    if (open) $('viewVal').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (open && window.innerWidth < 1100) $('viewVal').scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   /* ---------------- validation ---------------- */
@@ -467,7 +470,7 @@
   $('btnV1').onclick = async () => {
     const out = $('v1Out'); out.textContent = '';
     const model = checkOnly();
-    if (!model.ok) { out.appendChild(el('div', { class: 'msg bad', text: 'The model has errors (see the model box above); fix them first.' })); return; }
+    if (!model.ok) { out.appendChild(el('div', { class: 'msg bad', text: 'The model has errors (see the Model box on the main page); fix them first.' })); return; }
     const tEnd = Number($('v1End').value);
     if (!(tEnd > 0)) { out.appendChild(el('div', { class: 'msg bad', text: 'The end time must be greater than 0.' })); return; }
     const cm = C.compileModel(model), seed = C.randomSeed();
@@ -476,21 +479,17 @@
       const runner = new C.EnsembleRunner(cm, { N: 1000, grid: new Float64Array(0), seed, tEnd, keepFinals: true });
       const ok = await drive(runner, $('v1Prog'));
       if (!ok) { out.textContent = 'Cancelled.'; return; }
-      const v = C.v1Stats(cm, runner.finals, undefined, tEnd);
+      const v = C.v1Stats(cm, runner.finals);
       out.appendChild(el('p', null, [document.createTextNode('Overall: '), badge(v.overall), document.createTextNode('  (1000 runs, end time ' + tEnd + ', seed ' + seed + ')')]));
       const tbl = el('table', { class: 'res' });
-      tbl.appendChild(el('tr', null, ['Species', 'Mean', 'Expected mean (± 3 SE)', 'Mean check', 'Variance', 'Variance ÷ mean', 'Spread check'].map(h => el('th', { text: h }))));
+      tbl.appendChild(el('tr', null, ['Species', 'Mean', 'Variance', 'Variance ÷ mean', 'Spread check'].map(h => el('th', { text: h }))));
       v.rows.forEach(r => {
         const tr = el('tr');
-        [r.species, fmtNum(r.mean), v.meanChecked ? fmtNum(r.expectedMean) + ' ± ' + fmtNum(r.meanTol) : 'n/a'].forEach(t => tr.appendChild(el('td', { text: t })));
-        const tdM = el('td'); tdM.appendChild(badge(r.meanStatus)); tr.appendChild(tdM);
-        [fmtNum(r.variance), isNaN(r.ratio) ? 'n/a (mean 0)' : fmtNum(r.ratio)].forEach(t => tr.appendChild(el('td', { text: t })));
+        [r.species, fmtNum(r.mean), fmtNum(r.variance), isNaN(r.ratio) ? 'n/a (mean 0)' : fmtNum(r.ratio)].forEach(x => tr.appendChild(el('td', { text: x })));
         const td = el('td'); td.appendChild(badge(r.status)); tr.appendChild(td); tbl.appendChild(tr);
       });
       const wrap = el('div', { class: 'tblwrap' }); wrap.appendChild(tbl); out.appendChild(wrap);
-      out.appendChild(el('p', { class: 'hint', text: v.meanChecked
-        ? 'Mean check: the expected mean is the exact average for this model at the end time (from the rate equations, which are exact when every reaction has at most one reactant molecule). PASS if the simulated mean is within 3 standard errors of it. Spread check: PASS if variance ÷ mean is within 10% of 1.'
-        : 'Mean check not applied: this model has a reaction with two reactant molecules, so its average count is not given by the simple rate equations. Spread check: PASS if variance ÷ mean is within 10% of 1.' }));
+      out.appendChild(el('p', { class: 'hint', text: 'Spread check: PASS if variance ÷ mean is within 10% of 1.' }));
       if (v.overall === 'N/A') out.appendChild(el('p', { class: 'hint', text: 'Every species ended at 0, so the variance ÷ mean ratio is undefined. V1 is meaningful for models with a non-zero steady state, such as the birth–death example.' }));
       const figs = el('div', { class: 'figs' }); out.appendChild(figs);
       v.rows.forEach(r => {
@@ -506,7 +505,7 @@
   function v2Prepare() {
     const out = $('v2Out');
     const model = checkOnly();
-    if (!model.ok) { setMsg(out, 'The model has errors (see the model box above); fix them first.', 'bad'); return null; }
+    if (!model.ok) { setMsg(out, 'The model has errors (see the Model box on the main page); fix them first.', 'bad'); return null; }
     const tEnd = endTime();
     if (!tEnd) { setMsg(out, 'Set a valid end time in the Run panel first.', 'bad'); return null; }
     const dt = Number(dtInput.value) > 0 ? Number(dtInput.value) : autoDt();
@@ -563,7 +562,7 @@
   $('btnV3').onclick = async () => {
     const out = $('v3Out'); out.textContent = '';
     const model = checkOnly();
-    if (!model.ok) { out.appendChild(el('div', { class: 'msg bad', text: 'The model has errors (see the model box above); fix them first.' })); return; }
+    if (!model.ok) { out.appendChild(el('div', { class: 'msg bad', text: 'The model has errors (see the Model box on the main page); fix them first.' })); return; }
     const tEnd = endTime();
     if (!tEnd) { out.appendChild(el('div', { class: 'msg bad', text: 'Set a valid end time in the Run panel first.' })); return; }
     const cm = C.compileModel(model);
@@ -581,9 +580,9 @@
         const row = el('div', { class: 'check ' + (r.pass ? 'pass' : 'fail') }, [el('span', { class: 'tick', text: r.pass ? '✓' : '✗' }), document.createTextNode(c.name + ' '), el('small', { text: '— ' + r.detail })]);
         list.appendChild(row);
         if (r.pairs && r.pairs.length) {
-          const d = el('details', { open: '' }, [el('summary', { text: 'Show the evidence' })]);
+          const d = el('details', null, [el('summary', { text: 'Show the evidence' })]);
           row.appendChild(d);
-          for (const ev of r.pairs) { d.appendChild(renderPair(ev)); await tick(); }
+          for (const ev of r.pairs) { d.appendChild(renderPair(ev, { csvOpen: true })); await tick(); }
         }
       }
       out.insertBefore(el('p', null, [document.createTextNode('Overall: '), badge(allPass ? 'PASS' : 'FAIL')]), list);

@@ -81,8 +81,18 @@ td.mono { font-family: var(--mono); }
 .csvline.diff { background: #fef3c7; }
 .csvline.diff .no { background: #fde68a; color: #92400e; }
 .csvgap { text-align: center; color: var(--muted); background: #f1f5f9; font-style: italic; padding: 3px 8px; position: sticky; left: 0; }
-.csvcmp { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.csvcmp { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
 .csvcmp > div { min-width: 0; }
 .csvtitle { font-weight: 600; font-size: 15.5px; margin: 6px 0 4px; }
-@media (max-width: 1000px) { .csvcmp { grid-template-columns: 1fr; } }
 #v3Live { margin-top: 6px; }
+
+/* validation side panel */
+.layout > * { min-width: 0; }
+.layout.val-open { grid-template-columns: minmax(0, 1fr) minmax(460px, 38%); align-items: start; }
+.layout.val-open .grid2 { grid-template-columns: minmax(0, 1fr); }
+#viewVal { display: grid; gap: 16px; }
+@media (min-width: 1100px) {
+  #viewVal { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; padding-right: 2px; }
+}
+@media (max-width: 1099px) { .layout.val-open { grid-template-columns: minmax(0, 1fr); } }
+.csvpreview { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 2px; }
