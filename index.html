@@ -9,7 +9,7 @@
 <body>
 <header>
   <h1>Stochastic Reaction Simulator</h1>
-  <p>Write a reaction model, simulate it with the Gillespie algorithm, and see how much it varies from run to run. Everything runs in your browser; nothing is uploaded.</p>
+  <p>Write a reaction model, simulate it with the Gillespie algorithm, and see how much it varies from run to run.</p>
 </header>
 <div class="viewbar">
   <button class="btn" id="btnToggleVal" aria-expanded="false" aria-controls="viewVal">Show validation</button>
@@ -121,7 +121,6 @@ Values:     A = 100                 (species: whole number, 0 or more)
     <p class="hint" id="plotInfo">Drag a box on the plot to zoom, scroll to zoom in or out, double-click to reset.</p>
     <div id="csvPreview" class="csvpreview" hidden>
       <h3 id="csvHeading">CSV file</h3>
-      <p class="hint">This is the file the download button saves, for whichever of “Single run” or “Ensemble” is selected above. Change the seed, press Run, and watch the numbers change; run again with the same seed and they come out identical.</p>
       <p class="msg" id="csvInfo" role="status" aria-live="polite"></p>
       <p class="msg" id="csvCompare" role="status" aria-live="polite"></p>
       <p class="msg" id="csvStale" role="status" aria-live="polite"></p>

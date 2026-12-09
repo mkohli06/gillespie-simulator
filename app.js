@@ -589,20 +589,6 @@
     });
     out.appendChild(el('p', { class: 'hint', text: 'Values at t = ' + fmtNum(r.species[0].last.time) + (typedOnly ? '.' : ' (the last compared time). “Largest |z|” covers all compared times.') }));
     const wrap = el('div', { class: 'tblwrap' }); wrap.appendChild(tbl); out.appendChild(wrap);
-    if (typedOnly) return;
-    const figs = el('div', { class: 'v2fig' }); out.appendChild(figs);
-    const c1 = el('canvas', { 'aria-label': 'Mean and SD, platform against Tellurium' }), c2 = el('canvas', { 'aria-label': 'Differences in standard errors over time' });
-    figs.appendChild(c1); figs.appendChild(c2);
-    const series = [];
-    r.species.forEach((sp, i) => {
-      const col = PALETTE[i % PALETTE.length], hi = sp.meanA.map((v, k) => v + sp.sdA[k]), lo = sp.meanA.map((v, k) => Math.max(0, v - sp.sdA[k]));
-      series.push({ name: sp.name, color: col, x: r.times, y: sp.meanA, lo, hi, width: 5, alpha: 0.4 });
-    });
-    r.species.forEach(sp => series.push({ color: '#111827', x: r.times, y: sp.meanB, width: 1.3, legend: false }));
-    new StepPlot(c1).setData({ title: 'Mean ± 1 SD (platform thick, Tellurium thin)', xLabel: 'time', yLabel: 'molecules', series });
-    const zs = r.species.map((sp, i) => ({ name: sp.name, color: PALETTE[i % PALETTE.length], x: r.times, y: Float64Array.from(r.times, (_, k) => Math.max(Math.abs(sp.zMean[k]) || 0, Math.abs(sp.zSd[k]) || 0)), width: 1.8 }));
-    zs.push({ name: 'limit', color: '#dc2626', x: Float64Array.of(r.times[0], r.times[r.times.length - 1]), y: Float64Array.of(r.zCrit, r.zCrit), width: 2 });
-    new StepPlot(c2).setData({ title: 'Difference in standard errors (mean or SD, whichever is larger)', xLabel: 'time', yLabel: '|z|', series: zs });
   }
 
   $('v2File').onchange = async e => {
