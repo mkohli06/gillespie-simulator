@@ -23,6 +23,10 @@ Open `index.html` in a browser, or serve the folder (`python3 -m http.server`) a
 | `app.js`, `index.html`, `style.css` | The interface |
 | `test_core.js` | Unit tests: `node test_core.js` |
 
+## Seeing the CSV file
+
+Below the plot, the **CSV file** panel shows exactly what the download button for the selected mode (Single run or Ensemble) saves, with line numbers. It also says whether the file is identical to the previous one of its kind (same checksum) or different (changed lines highlighted), and warns when the model, seed or other settings have changed since the file was made. The V3 section has a **Try it yourself** area: pick two seeds and see both CSV files side by side with differing lines highlighted. Single run / Ensemble is the same choice as in the Plot panel.
+
 ## Model grammar
 
 One statement per line; blank lines and comments (`#` or `//`) are ignored.

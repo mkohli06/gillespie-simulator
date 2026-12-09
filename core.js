@@ -481,26 +481,54 @@
   /* CSV                                                                 */
   /* ------------------------------------------------------------------ */
 
-  function singleRunCSV(names, log) {
-    const rows = ['time,' + names.join(',')];
-    for (let i = 0; i < log.n; i++) {
-      const r = [String(log.t[i])];
-      for (let s = 0; s < log.nS; s++) r.push(String(log.x[i * log.nS + s]));
-      rows.push(r.join(','));
-    }
-    return rows.join('\n') + '\n';
+  // A CSV "source": the header line, the number of data rows and a function giving data row i.
+  // The Download buttons, the on-page CSV preview and the V3 checks all go through these, so what you
+  // see on the page is always the same text that gets saved.
+  function singleRunSource(names, log) {
+    return {
+      header: 'time,' + names.join(','), nRows: log.n,
+      row: i => { let r = String(log.t[i]); for (let s = 0; s < log.nS; s++) r += ',' + String(log.x[i * log.nS + s]); return r; }
+    };
   }
-
-  function ensembleCSV(res) {
+  function ensembleSource(res) {
     const head = ['time'];
     res.names.forEach(n => { head.push(n + '_mean', n + '_sd'); });
-    const rows = [head.join(',')];
-    for (let g = 0; g < res.G; g++) {
-      const r = [String(res.times[g])];
-      for (let s = 0; s < res.nS; s++) r.push(String(res.mean[s * res.G + g]), String(res.sd[s * res.G + g]));
-      rows.push(r.join(','));
-    }
+    return {
+      header: head.join(','), nRows: res.G,
+      row: g => { let r = String(res.times[g]); for (let s = 0; s < res.nS; s++) r += ',' + String(res.mean[s * res.G + g]) + ',' + String(res.sd[s * res.G + g]); return r; }
+    };
+  }
+  function textSource(text) {                 // a source made from CSV text we already have
+    const lines = text.split('\n'); if (lines.length && lines[lines.length - 1] === '') lines.pop();
+    return { header: lines[0] || '', nRows: Math.max(0, lines.length - 1), row: i => lines[i + 1] };
+  }
+  function sourceToText(src) {
+    const rows = [src.header];
+    for (let i = 0; i < src.nRows; i++) rows.push(src.row(i));
     return rows.join('\n') + '\n';
+  }
+  function singleRunCSV(names, log) { return sourceToText(singleRunSource(names, log)); }
+  function ensembleCSV(res) { return sourceToText(ensembleSource(res)); }
+
+  // checksum of the whole file without building it as one big string (equals fnv1a of the file text)
+  function csvHash(src) {
+    let h = 0x811c9dc5;
+    const add = str => { for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } };
+    add(src.header); add('\n');
+    for (let i = 0; i < src.nRows; i++) { add(src.row(i)); add('\n'); }
+    return ('00000000' + h.toString(16)).slice(-8);
+  }
+
+  // The first `head` data rows and the last `tail` rows, with the file's own line numbers
+  // (the header is line 1). A {gap: n} entry stands for n rows that are not shown.
+  function csvPreview(src, head, tail) {
+    const lines = [{ no: 1, text: src.header }], n = src.nRows;
+    const push = i => lines.push({ no: i + 2, text: src.row(i) });
+    if (n <= head + tail) { for (let i = 0; i < n; i++) push(i); return { lines, nRows: n, omitted: 0 }; }
+    for (let i = 0; i < head; i++) push(i);
+    lines.push({ gap: n - head - tail });
+    for (let i = n - tail; i < n; i++) push(i);
+    return { lines, nRows: n, omitted: n - head - tail };
   }
 
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
@@ -808,6 +836,11 @@
     return { names: head.slice(1), n, t, cols };
   }
 
+  // Two files (kind: 'single' | 'ensemble') with their seeds, plus their line-by-line comparison.
+  function makeComparison(kind, labelA, seedA, textA, labelB, seedB, textB) {
+    return { kind, a: { label: labelA, seed: seedA, text: textA }, b: { label: labelB, seed: seedB, text: textB }, cmp: compareText(textA, textB) };
+  }
+
   // Returns a list of checks; each has run() -> {pass, detail, pairs}.
   // pairs: the two files that were compared, each {kind, a:{label,seed,text}, b:{...}, cmp}.
   function buildV3Checks(cm, opts) {
@@ -816,7 +849,7 @@
     const store = opts.store || new SeedStore(memoryStorage());
     const s1 = opts.seed === undefined || opts.seed === null ? randomSeed() : opts.seed;
     const s2 = (s1 + 1) >>> 0;
-    const pair = (kind, la, sa, ta, lb, sb, tb) => ({ kind, a: { label: la, seed: sa, text: ta }, b: { label: lb, seed: sb, text: tb }, cmp: compareText(ta, tb) });
+    const pair = makeComparison;
     const single = (seed) => csvSingle(cm, seed, tEnd);
     const ens = (seed, n) => csvEnsemble(cm, seed, tEnd, n === undefined ? N : n, grid);
     const same = pairs => { const ok = pairs.every(p => p.cmp.identical); return { pass: ok, detail: ok ? 'files are byte-for-byte identical' : 'files differ', pairs }; };
@@ -863,6 +896,7 @@
     exportAntimony, modelsEqual,
     SeedStore, memoryStorage,
     histogram, v1Stats, expectedMeans, poissonExpected, telluriumScript, buildV3Checks, csvSingle, csvEnsemble,
-    fnv1a, compareText, parseCsvText
+    fnv1a, compareText, parseCsvText,
+    singleRunSource, ensembleSource, textSource, csvHash, csvPreview, makeComparison
   };
 });

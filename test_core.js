@@ -219,6 +219,30 @@ test('Poisson overlay: expected bin counts agree with a hand calculation', () =>
   near(C.poissonExpected(wide.edges, 100, 1000).reduce((p, q) => p + q, 0), 1000, 0.5);
   eq(C.poissonExpected(h.edges, 0, 1000), null);
 });
+test('CSV preview: shows exactly the lines of the downloaded file; checksum equals the file checksum', () => {
+  const { cm } = build(DEFAULT);
+  const r = C.runToEnd(new C.SingleRunner(cm, 4, 100));
+  const text = C.singleRunCSV(cm.names, r.log), lines = text.split('\n');
+  const src = C.singleRunSource(cm.names, r.log);
+  const pv = C.csvPreview(src, 5, 3);
+  ok(pv.omitted > 0 && pv.nRows === r.log.n);
+  for (const l of pv.lines) if (!l.gap) eq(l.text, lines[l.no - 1], 'line ' + l.no);
+  eq(pv.lines[pv.lines.length - 1].no, lines.length - 1, 'last shown line is the last data line');
+  eq(pv.lines.filter(l => l.gap)[0].gap, pv.omitted);
+  eq(C.csvHash(src), C.fnv1a(text));
+  eq(C.csvPreview(src, 1e9, 0).lines.length, lines.length - 1, 'everything shown when it all fits');
+  const res = C.runToEnd(new C.EnsembleRunner(cm, { N: 5, grid: C.makeGrid(50, 5), seed: 2, tEnd: 50 })).result();
+  const et = C.ensembleCSV(res);
+  eq(C.csvHash(C.ensembleSource(res)), C.fnv1a(et));
+  eq(C.csvHash(C.textSource(et)), C.fnv1a(et));
+  eq(C.csvPreview(C.textSource(et), 1e9, 0).lines.map(l => l.text).join('\n') + '\n', et);
+});
+test('makeComparison reports identical and different files correctly', () => {
+  const x = 'time,A\n0,5\n1,4\n', y = 'time,A\n0,5\n1,3\n';
+  ok(C.makeComparison('single', 'a', 1, x, 'b', 1, x).cmp.identical);
+  const d = C.makeComparison('single', 'a', 1, x, 'b', 2, y);
+  ok(!d.cmp.identical && d.cmp.firstDiffLine === 3 && d.a.seed === 1 && d.b.seed === 2);
+});
 test('V2: the Tellurium script is generated with the right settings and valid Python', () => {
   const ant = C.exportAntimony(build(DEFAULT).m);
   const src = C.telluriumScript({ tEnd: 60, dt: 0.5, runs: 500, antimony: ant });

@@ -13,7 +13,7 @@
     catch (e) { return C.memoryStorage(); }
   })());
 
-  const state = { single: null, ens: null, lastRun: null, cancel: false, busy: false, hidden: new Set(), dtEdited: false };
+  const state = { single: null, ens: null, lastRun: null, cancel: false, busy: false, hidden: new Set(), dtEdited: false, csvHeadIdx: 0, v3live: false };
   const plot = new StepPlot($('plotCanvas'));
   plot.setData(null);
 
@@ -143,7 +143,7 @@
 
   function setBusy(b) {
     state.busy = b;
-    ['btnRun', 'btnRunEns', 'btnV1', 'btnV3'].forEach(id => { $(id).disabled = b; });
+    ['btnRun', 'btnRunEns', 'btnV1', 'btnV3', 'btnV3Show'].forEach(id => { $(id).disabled = b; });
     $('btnCancel').hidden = !b;
   }
   $('btnCancel').onclick = () => { state.cancel = true; };
@@ -167,14 +167,16 @@
       const ok = await drive(runner, $('progress'), $('progressText'));
       if (!ok) { setMsg(msg, 'Run cancelled.', 'warn'); return; }
       const log = runner.log;
+      const oldSingle = state.single;
       state.single = {
         names: p.cm.names, boundary: p.cm.boundary, seed: p.seed, tEnd: p.tEnd, date: C.dateStamp(),
         t: log.t.subarray(0, log.n), cols: p.cm.names.map((_, s) => log.column(s)), log, events: runner.sim.events
       };
+      attachCsv(state.single, 'single', oldSingle, { modelText: ta.value, endTime: p.tEnd, seed: p.seed });
       afterRun('single', p);
       $('btnCsv').disabled = false;
-      document.querySelector('input[name=plotMode][value=single]').checked = true;
-      renderPlot();
+      setMode('single'); state.csvHeadIdx = 0;
+      renderPlot(); renderCsv();
       setMsg(msg, runner.truncated ? 'Stopped early: this run reached the limit of 2,000,000 events at t = ' + fmtNum(runner.sim.t) + '. Shorten the end time or use an ensemble.' : 'Done: ' + runner.sim.events + ' reactions fired.', runner.truncated ? 'warn' : 'ok');
     } catch (e) { setMsg(msg, 'Error: ' + e.message, 'bad'); }
     finally { setBusy(false); }
@@ -194,11 +196,13 @@
       const runner = new C.EnsembleRunner(p.cm, { N, grid, seed: p.seed, tEnd: p.tEnd, keepRuns: 20 });
       const ok = await drive(runner, $('progress'), $('progressText'));
       if (!ok) { setMsg(msg, 'Ensemble cancelled after ' + runner.i + ' of ' + N + ' runs; nothing was plotted.', 'warn'); return; }
+      const oldEns = state.ens;
       state.ens = { res: runner.result(), boundary: p.cm.boundary, seed: p.seed, tEnd: p.tEnd, date: C.dateStamp(), N, dt };
+      attachCsv(state.ens, 'ensemble', oldEns, { modelText: ta.value, endTime: p.tEnd, seed: p.seed, N, dt });
       afterRun('ensemble', p, { N, gridSpacing: dt });
       $('btnEnsCsv').disabled = false;
-      document.querySelector('input[name=plotMode][value=ensemble]').checked = true;
-      renderPlot();
+      setMode('ensemble'); state.csvHeadIdx = 0;
+      renderPlot(); renderCsv();
       setMsg(msg, 'Done: ' + N + ' runs on ' + grid.length + ' grid points.', 'ok');
     } catch (e) { setMsg(msg, 'Error: ' + e.message, 'bad'); }
     finally { setBusy(false); }
@@ -260,12 +264,161 @@
       $('plotInfo').textContent = 'Mean (line) with a shaded ±1 SD band, on a grid of ' + G + ' time points. Standard deviation uses N−1.';
     }
   }
-  document.querySelectorAll('input[name=plotMode]').forEach(r => { r.onchange = () => renderPlot(); });
+  function setMode(m) { document.querySelectorAll('input[name=plotMode],input[name=v3Mode]').forEach(r => { r.checked = r.value === m; }); }
+  document.querySelectorAll('input[name=plotMode],input[name=v3Mode]').forEach(r => {
+    r.onchange = () => { setMode(r.value); renderPlot(); renderCsv(); if (state.v3live && !state.busy) showV3Live(); };
+  });
   $('chkOverlay').onchange = () => renderPlot(true);
   $('btnResetZoom').onclick = () => plot.resetView();
   $('btnPng').onclick = () => plot.toBlob(b => { if (!b) return; const a = el('a', { href: URL.createObjectURL(b), download: 'plot.png' }); document.body.appendChild(a); a.click(); a.remove(); });
   $('btnCsv').onclick = () => { const s = state.single; if (s) download('gillespie_run_seed' + s.seed + '_' + s.date + '.csv', C.singleRunCSV(s.names, s.log), 'text/csv'); };
   $('btnEnsCsv').onclick = () => { const s = state.ens; if (s) download('gillespie_ensemble_seed' + s.seed + '_' + s.date + '.csv', C.ensembleCSV(s.res), 'text/csv'); };
+
+  /* ---------------- CSV preview: the file the Download buttons would save ---------------- */
+  const CSV_HEADS = [200, 1000, 5000, 25000];
+  function csvSourceOf(src, m) { return m === 'single' ? C.singleRunSource(src.names, src.log) : C.ensembleSource(src.res); }
+
+  // Called when a run finishes: remember the file's size, checksum and first lines, and what the
+  // previous file of this kind looked like, so the page can say whether anything changed.
+  function attachCsv(src, m, old, inputs) {
+    const source = csvSourceOf(src, m);
+    const first = C.csvPreview(source, 300, 0).lines.filter(l => !l.gap).map(l => l.text);
+    src.csv = { nRows: source.nRows, hash: C.csvHash(source), lines: first };
+    src.prev = old && old.csv ? { seed: old.seed, nRows: old.csv.nRows, hash: old.csv.hash, lines: old.csv.lines } : null;
+    src.inputs = inputs;
+  }
+
+  // draws numbered CSV lines into box; differs(line) -> true highlights it
+  function csvLinesInto(box, pv, differs) {
+    box.textContent = '';
+    const inner = el('div', { class: 'csvin' });
+    for (const l of pv.lines) {
+      if (l.gap) { inner.appendChild(el('div', { class: 'csvgap', text: '… ' + l.gap.toLocaleString() + ' more rows, all in the downloaded file …' })); continue; }
+      inner.appendChild(el('div', { class: 'csvline' + (differs(l) ? ' diff' : '') }, [el('span', { class: 'no', text: String(l.no) }), el('span', { class: 'tx', text: l.text })]));
+    }
+    box.appendChild(inner);
+  }
+
+  function renderCsv() {
+    const m = mode(), src = m === 'single' ? state.single : state.ens;
+    const info = $('csvInfo'), cmp = $('csvCompare'), box = $('csvBox'), more = $('btnCsvMore');
+    const kind = m === 'single' ? 'single run' : 'ensemble';
+    $('csvHeading').textContent = m === 'single' ? 'CSV file: single run' : 'CSV file: ensemble (mean and SD)';
+    if (!src) {
+      box.textContent = ''; more.hidden = true;
+      setMsg(info, 'Nothing to show yet. Press ' + (m === 'single' ? 'Run' : 'Run ensemble') + ' and the file appears here.', '');
+      setMsg(cmp, '', ''); setMsg($('csvStale'), '', '');
+      return;
+    }
+    const head = CSV_HEADS[state.csvHeadIdx], pv = C.csvPreview(csvSourceOf(src, m), head, 5);
+    setMsg(info, (m === 'single' ? 'Single run' : 'Ensemble of ' + src.N + ' runs') + ' · seed ' + src.seed + ' · end time ' + fmtNum(src.tEnd) + ' · ' + src.csv.nRows.toLocaleString() + ' data rows · checksum ' + src.csv.hash + '. This is exactly what “' + (m === 'single' ? 'Download CSV' : 'Download ensemble CSV') + '” saves.', '');
+    const prev = src.prev;
+    let prevLines = null;
+    if (!prev) setMsg(cmp, 'No earlier ' + kind + ' to compare with yet. Change the seed and run again to see what changes.', '');
+    else if (prev.hash === src.csv.hash && prev.nRows === src.csv.nRows) setMsg(cmp, '✓ Identical to the previous ' + kind + ' (seed ' + prev.seed + '): same checksum, nothing differs.', 'ok');
+    else { prevLines = prev.lines; setMsg(cmp, 'Different from the previous ' + kind + ' (seed ' + prev.seed + ', checksum ' + prev.hash + ', ' + prev.nRows.toLocaleString() + ' rows). Changed lines are highlighted (the first ' + prev.lines.length + ' lines are compared).', 'warn'); }
+    csvLinesInto(box, pv, l => !!prevLines && l.no - 1 < prevLines.length && prevLines[l.no - 1] !== l.text);
+    more.hidden = pv.omitted === 0 || state.csvHeadIdx >= CSV_HEADS.length - 1;
+    updateCsvStale();
+  }
+  $('btnCsvMore').onclick = () => { state.csvHeadIdx = Math.min(CSV_HEADS.length - 1, state.csvHeadIdx + 1); renderCsv(); };
+
+  // say so when the inputs no longer match the file on screen
+  function updateCsvStale() {
+    const m = mode(), src = m === 'single' ? state.single : state.ens, node = $('csvStale');
+    if (!src || !src.inputs) { setMsg(node, '', ''); return; }
+    const i = src.inputs, changed = [];
+    if (ta.value !== i.modelText) changed.push('the model');
+    if (Number($('endTime').value) !== i.endTime) changed.push('the end time');
+    const sd = C.parseSeed($('seedInput').value);
+    if (!sd.ok) changed.push('the seed (not a valid number)');
+    else if (sd.value === null) changed.push('the seed (now blank, so the next run uses a random one)');
+    else if (sd.value !== i.seed) changed.push('the seed (' + i.seed + ' → ' + sd.value + ')');
+    if (m === 'ensemble') {
+      if (Math.floor(Number(nRuns.value)) !== i.N) changed.push('the number of runs');
+      const dt = Number(dtInput.value) > 0 ? Number(dtInput.value) : autoDt();
+      if (dt !== i.dt) changed.push('the grid spacing');
+    }
+    setMsg(node, changed.length ? 'Not up to date: you have changed ' + changed.join(', ') + ' since this file was made. Press ' + (m === 'single' ? 'Run' : 'Run ensemble') + ' to update it.' : '', 'warn');
+  }
+  ['modelText', 'endTime', 'seedInput', 'nRuns', 'nRunsSlider', 'gridDt', 'gridPoints'].forEach(id => $(id).addEventListener('input', updateCsvStale));
+  renderCsv();
+
+  /* ---------------- two CSV files side by side (V3) ---------------- */
+  function lineOf(src, no) { return no === 1 ? src.header : (no - 2 < src.nRows ? src.row(no - 2) : undefined); }
+
+  function csvCompareView(ev) {
+    const sa = C.textSource(ev.a.text), sb = C.textSource(ev.b.text), maxRows = Math.min(5000, Math.max(sa.nRows, sb.nRows));
+    let head = Math.min(Math.max(40, (ev.cmp.firstDiffLine || 0) + 15), 400);
+    const wrap = el('div'), grid = el('div', { class: 'csvcmp' });
+    const mk = f => {
+      const col = el('div', null, [el('div', { class: 'csvtitle', text: f.label + ' (seed ' + f.seed + ')' })]);
+      const box = el('div', { class: 'csvbox small', tabindex: '0', 'aria-label': 'CSV text: ' + f.label });
+      col.appendChild(box); grid.appendChild(col); return box;
+    };
+    const boxA = mk(ev.a), boxB = mk(ev.b);
+    const link = (x, y) => x.addEventListener('scroll', () => { if (y.scrollTop !== x.scrollTop) y.scrollTop = x.scrollTop; if (y.scrollLeft !== x.scrollLeft) y.scrollLeft = x.scrollLeft; });
+    link(boxA, boxB); link(boxB, boxA);
+    const note = el('p', { class: 'hint' }), more = el('button', { class: 'btn', type: 'button', text: 'Show more lines' });
+    wrap.appendChild(grid); wrap.appendChild(note); wrap.appendChild(more);
+    function draw() {
+      csvLinesInto(boxA, C.csvPreview(sa, head, 3), l => lineOf(sb, l.no) !== l.text);
+      csvLinesInto(boxB, C.csvPreview(sb, head, 3), l => lineOf(sa, l.no) !== l.text);
+      note.textContent = ev.cmp.identical
+        ? 'Every line is identical. Showing the first ' + head + ' data rows of each file.'
+        : 'Lines that differ between the two files are highlighted. Showing the first ' + head + ' data rows; ' + ev.cmp.diffLines + ' of ' + ev.cmp.totalLines + ' lines differ in total.';
+      more.hidden = head >= maxRows;
+    }
+    more.onclick = () => { head = Math.min(maxRows, head * 4); draw(); };
+    draw();
+    return wrap;
+  }
+
+  function csvDetails(ev, open) {
+    const d = el('details', null, [el('summary', { text: 'Show the two CSV files side by side' })]);
+    let built = false;
+    const build = () => { if (!built) { built = true; d.appendChild(csvCompareView(ev)); } };
+    d.addEventListener('toggle', () => { if (d.open) build(); });
+    if (open) { d.open = true; build(); }
+    return d;
+  }
+
+  /* ---------------- V3: try two seeds yourself ---------------- */
+  async function showV3Live() {
+    const out = $('v3Live'); out.textContent = '';
+    const bad = t => out.appendChild(el('div', { class: 'msg bad', text: t }));
+    const model = checkOnly();
+    if (!model.ok) { bad('The model has errors (see the model box above); fix them first.'); return; }
+    const tEnd = endTime();
+    if (!tEnd) { bad('Set a valid end time in the Run panel first.'); return; }
+    const pa = C.parseSeed($('v3SeedA').value), pb = C.parseSeed($('v3SeedB').value);
+    if (!pa.ok) { bad('Seed A: ' + pa.error); return; }
+    if (!pb.ok) { bad('Seed B: ' + pb.error); return; }
+    const mainSeed = C.parseSeed($('seedInput').value);
+    const seedA = pa.value !== null ? pa.value : (mainSeed.ok && mainSeed.value !== null ? mainSeed.value : C.randomSeed());
+    const seedB = pb.value !== null ? pb.value : ((seedA + 1) >>> 0);
+    $('v3SeedA').value = String(seedA); $('v3SeedB').value = String(seedB);
+    const m = mode(), cm = C.compileModel(model);
+    let N = 0, dt = 0, grid = null;
+    if (m === 'ensemble') {
+      N = Math.floor(Number(nRuns.value));
+      if (!(N >= 2)) { bad('The number of runs (Ensemble panel) must be a whole number, 2 or more.'); return; }
+      dt = Number(dtInput.value) > 0 ? Number(dtInput.value) : autoDt();
+      try { grid = C.makeGrid(tEnd, dt); } catch (e) { bad(e.message); return; }
+    }
+    setBusy(true); await tick();
+    try {
+      const textA = m === 'single' ? C.csvSingle(cm, seedA, tEnd) : C.csvEnsemble(cm, seedA, tEnd, N, grid);
+      await tick();
+      const textB = m === 'single' ? C.csvSingle(cm, seedB, tEnd) : C.csvEnsemble(cm, seedB, tEnd, N, grid);
+      const ev = C.makeComparison(m, 'Seed A', seedA, textA, 'Seed B', seedB, textB);
+      out.appendChild(el('p', { class: 'hint', text: (m === 'single' ? 'Single run' : 'Ensemble of ' + N + ' runs, grid spacing ' + fmtNum(dt)) + ', end time ' + fmtNum(tEnd) + ', model as in the box above.' }));
+      out.appendChild(renderPair(ev, { csvOpen: true }));
+      state.v3live = true;
+    } catch (e) { bad('Error: ' + e.message); }
+    finally { setBusy(false); }
+  }
+  $('btnV3Show').onclick = showV3Live;
 
   /* ---------------- saved seeds ---------------- */
   $('btnSaveSeed').onclick = () => {
@@ -373,7 +526,7 @@
   };
 
   // Evidence for one V3 comparison: checksums, the first differing line, and the two files plotted over each other.
-  function renderPair(ev) {
+  function renderPair(ev, opts) {
     const c = ev.cmp, box = el('div', { class: 'pairbox' });
     const tbl = el('table', { class: 'res' });
     tbl.appendChild(el('tr', null, ['File', 'Seed', 'Data rows', 'Size (bytes)', 'Checksum'].map(h => el('th', { text: h }))));
@@ -385,6 +538,7 @@
     box.appendChild(el('p', { class: 'fact', text: c.identical
       ? 'Identical: 0 of ' + c.totalLines + ' lines differ, checksums match.'
       : 'Different: ' + c.diffLines + ' of ' + c.totalLines + ' lines differ; the first difference is on line ' + c.firstDiffLine + '.' }));
+    box.appendChild(csvDetails(ev, opts && opts.csvOpen));
     if (c.bytesA + c.bytesB > 6e6) { box.appendChild(el('p', { class: 'hint', text: 'Plot skipped: the files are too large to draw here. The checksums above still show whether they match.' })); return box; }
     const canvas = el('canvas', { class: 'plot', 'aria-label': 'Overlay of the two files compared' });
     box.appendChild(canvas);

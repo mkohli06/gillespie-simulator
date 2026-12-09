@@ -119,6 +119,16 @@ Values:     A = 100                 (species: whole number, 0 or more)
     </div>
     <p class="hint" id="plotInfo">Drag a box on the plot to zoom, scroll to zoom in or out, double-click to reset.</p>
   </section>
+
+  <section class="card" id="csvPanel" style="margin-top:16px">
+    <h2 id="csvHeading">CSV file</h2>
+    <p class="hint">This is the file the download button saves, for whichever of “Single run” or “Ensemble” is selected in the Plot panel. Change the seed, press Run, and watch the numbers change; run again with the same seed and they come out identical.</p>
+    <p class="msg" id="csvInfo" role="status" aria-live="polite"></p>
+    <p class="msg" id="csvCompare" role="status" aria-live="polite"></p>
+    <p class="msg" id="csvStale" role="status" aria-live="polite"></p>
+    <div class="csvbox" id="csvBox" tabindex="0" aria-label="CSV file contents"></div>
+    <div class="row"><button class="btn" id="btnCsvMore" hidden>Show more rows</button></div>
+  </section>
 </div>
 
 <div id="viewVal" class="view" hidden aria-label="Validation">
@@ -148,7 +158,19 @@ Values:     A = 100                 (species: whole number, 0 or more)
 
   <section class="card" style="margin-top:16px">
     <h2>V3 · Seed test</h2>
-    <p class="hint">Checks that the CSV files are byte-for-byte identical for the same seed, differ for different seeds, and that typing a displayed seed back in, or re-running from a saved seed, reproduces the original exactly. Uses the model and end time on the Simulate tab. Each check shows its evidence: the two files that were compared, their checksums, the first line where they differ, and a plot with the second file drawn over the first.</p>
+    <p class="hint">Checks that the CSV files are byte-for-byte identical for the same seed, differ for different seeds, and that typing a displayed seed back in, or re-running from a saved seed, reproduces the original exactly. Uses the model in the box above and the end time in the Run panel. Each check shows its evidence: the two files that were compared, their checksums, the first line where they differ, and a plot with the second file drawn over the first.</p>
+    <h3>Try it yourself</h3>
+    <p class="hint">Look at the CSV files for two seeds, for the model in the box above (end time from the Run panel; for an ensemble, the number of runs and grid spacing there too). Give both boxes the same seed and the files are identical; give them different seeds and they are not. Leave a box blank and it is filled in for you (A: the seed in the Run panel, B: A + 1). The Single run / Ensemble choice is the same one as in the Plot panel.</p>
+    <div class="row">
+      <label>Seed A <input id="v3SeedA" type="text" inputmode="numeric" autocomplete="off" placeholder="blank = current"></label>
+      <label>Seed B <input id="v3SeedB" type="text" inputmode="numeric" autocomplete="off" placeholder="blank = A + 1"></label>
+      <label style="flex-direction:row;gap:6px;align-items:center;color:inherit;font-size:16px"><input type="radio" name="v3Mode" value="single" checked> Single run</label>
+      <label style="flex-direction:row;gap:6px;align-items:center;color:inherit;font-size:16px"><input type="radio" name="v3Mode" value="ensemble"> Ensemble</label>
+      <button class="btn primary" id="btnV3Show">Show the two CSV files</button>
+    </div>
+    <div id="v3Live"></div>
+
+    <h3>Run all the V3 checks</h3>
     <div class="row"><button class="btn primary" id="btnV3">Run V3</button></div>
     <div id="v3Out"></div>
   </section>
