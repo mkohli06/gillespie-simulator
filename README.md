@@ -366,7 +366,7 @@ We convince ourselves and others that the simulator is correct in two ways:
 
 1. **Pick a model:** any model with at least three reactions. **Load Section 2 example model** on the V2 panel loads the six-reaction example from the assignment and sets the end time to 100 and the number of runs to 500.
 2. **Download the script:** `run_tellurium.py` is a ready-made script with the model, end time, grid spacing and number of runs (default 500) written inside it. `model.ant` is also available, but it is not needed to run the script.
-3. **Run it:** outside the platform, run `pip install tellurium matplotlib numpy`, then `python run_tellurium.py`. It loads the model with `te.loada`, runs 500 Gillespie simulations, prints the mean and SD of each species at the end time, and saves `tellurium_ensemble.csv` in the same format as our ensemble CSV.
+3. **Run it:** outside the platform, run `pip install tellurium matplotlib numpy`, then `python run_tellurium.py`. It loads the model with `te.loada` and runs Tellurium's own Gillespie simulator 500 times. Each run is `r.gillespie(0, END_TIME, points, selections, seed=SEED + i)`: it starts from the initial amounts (`r.reset()`), reports the counts at `points` evenly spaced times (every grid-spacing time units, the same grid as the platform), and uses seed SEED + i, so the whole Tellurium ensemble can be repeated. The script prints how many of the runs are different, as a check that the seeds are really used. It then prints the mean and SD of each species at the end time, plots mean ± 1 SD, and saves `tellurium_ensemble.csv` in the same format as our ensemble CSV.
 4. **Compare:** on the V2 panel, **upload** that file, or **type** the printed means and SDs.
 5. **The platform's side:** the platform then runs 500 runs of the same model in our simulator on the same time grid. It compares the gridded means and SDs with the Tellurium values for every species at every grid time (only the end time for typed values).
 6. **The comparison:** two simulators never give exactly the same averages, because each average comes from random runs. So each difference is turned into a z-score:
@@ -445,25 +445,52 @@ On top of it sits a panel-based interface:
 
 Then fix those spots and add screenshots here.
 
-### Unit tests
+### The test file explained (`test_core.js`)
 
-All unit tests are in **`test_core.js`**. Run them with `node test_core.js`. They follow the list in our specification, grouped under headings that the test run prints:
+**How the file works.** `test_core.js` loads `core.js` (the simulator without the page) and runs it with `node test_core.js`.
+* **Running a test:** each test is written as `test('what it checks', () => { ... })`. If anything inside fails, the test is reported as `FAIL` with a message saying what was expected; otherwise it prints `ok`. The run ends with "37 passed, 0 failed".
+* **The three checks inside a test:**
+  * `eq(a, b)`: *a* must equal *b* exactly.
+  * `near(a, b, tol)`: *a* must be within *tol* of *b*, for numbers affected by rounding or randomness.
+  * `ok(condition)`: the condition must be true.
+* **Loading a model:** `build(text)` parses and compiles a model, and fails the test if the model has errors.
+* **Repeatability:** every test that uses random numbers uses a fixed seed, so it gives the same result every time. Where randomness matters, the tolerance allows for normal random variation; for example, the ensemble test allows 4.5 standard errors.
+* **Comments:** every test in the file has a comment above it explaining what it checks and why. The kinds of test are explained below.
+
+**Hand-calculated tests** compare the code with numbers worked out on paper:
+* **Propensities:** with A = 10 and B = 4 the four laws must give 2, 5, 4 and 9 (that is, k₀, k₁·A, k₂·A·B and k₃·A(A−1)/2).
+* **Gillespie:** instead of random numbers, the test feeds in chosen numbers (u = 1 − e⁻¹, then u = 1 − e⁻²) to a run of A → B (k = 1, A = 2, end time 2). The first reaction must fire at exactly t = 0.5, and the second must be refused because it would happen at t = 2.5, after the end time. This is the worked example in Section 3.
+* **Gridding:** a made-up trajectory (5 → 4 at t = 0.5, → 3 at t = 2, → 2 at t = 2.7) read on the grid 0, 1, 2, 3, 4 must give 5, 4, 3, 2, 2. The firing exactly at t = 2 counts.
+* **Mean and SD:** three runs with values 2, 4 and 6 must give mean 4 and SD 2 (dividing by N − 1).
+
+**Tests against known results:**
+* **Decay:** for A → ∅, the ensemble mean must follow A₀e^(−kt).
+* **Birth–death:** it must give variance ÷ mean ≈ 1 (V1).
+* **Random numbers:** they must average ½ with variance 1/12, and they must match NumPy exactly.
+
+**Tests that something is rejected:**
+* **Bad models:** they must give the right error on the right line.
+* **Bad CSV files:** they must give a clear message.
+* **Changed rate constant:** a model with one rate constant changed by 30% must FAIL V2.
+* **Model that never fires:** it must FAIL V3. A model where nothing happens gives the same file for every seed, so V3 must not pass a simulator that ignores the seed.
 
 | Specification item | What is checked | Where in `test_core.js` |
 |---|---|---|
 | **Parser** | Valid models load; each kind of error reports the correct line number; a missing value names the missing symbol; duplicates and conflicts are caught; J1, J2, … numbering; the `$` product-only rule | Group "Parser" |
 | **Propensities** | Each of the four rate laws matches hand-calculated numbers for a simple model | "each of the four rate laws matches hand calculation" |
 | **Stoichiometry and boundary species** | Each reaction changes the right counts; `$` species never change | Group "Stoichiometry and boundary species" |
-| **Gillespie** | The worked example in Section 3 (A → B, k = 1, A = 2), using chosen random numbers; the CSV starts at t = 0 and ends at the end time | Group "Gillespie / one run" |
-| **Gridding** | A small hand-made trajectory with known firing times, including one exactly on a grid time, gives the expected grid values; the mean and SD of a tiny example are checked by hand | Group "Gridding" |
+| **Gillespie** | The worked example (A → B, k = 1, A = 2) with chosen random numbers; the CSV starts at t = 0 and ends at the end time | Group "Gillespie / one run" |
+| **Gridding** | A hand-made trajectory with known firing times, including one exactly on a grid time; the mean and SD of a tiny example by hand | Group "Gridding" |
 | **Ensembles (M4)** | A → ∅ with rate k follows A₀e^(−kt) within sampling error | "A -> nothing follows A0 exp(-kt)" |
 | **Antimony export** | Exporting a model and reading it back gives the same model; rate laws are written out explicitly | Group "Antimony export" |
-| **Random numbers** | Mean and variance match a uniform distribution; r₁ is never 0; seed parsing; exact agreement with NumPy's SeedSequence + PCG64; neighbouring seeds and runs are uncorrelated; a single run equals run 0 of an ensemble | Group "Random numbers" |
-| **Validation** | V1 passes on birth–death and handles a model whose species all end at 0; the Poisson overlay; V2 reads CSV files, passes two correct simulations and catches a changed rate constant; the V2 script is valid Python; V3 passes, returns its evidence, and fails on a model that never fires | Group "Validation checks" |
+| **Random numbers** | Uniform mean and variance; r₁ is never 0; seed parsing; exact agreement with NumPy's SeedSequence + PCG64; neighbouring seeds and runs are uncorrelated; a single run equals run 0 of an ensemble | Group "Random numbers" |
+| **Validation** | V1 on birth–death and on a model whose species can end at 0; the Poisson overlay; V2 reads CSV files, passes two correct simulations and catches a changed rate constant; the V2 script is valid Python and calls `r.gillespie`; V3 passes, returns its evidence, and fails on a model that never fires | Group "Validation checks" |
+
+Three tests (named "V1 mean check") test an extra exact-mean calculation in `core.js` that the page does not currently use.
 
 ## Known limitations
 
-* **Tellurium not yet run:** `run_tellurium.py` is generated and syntax-checked, but it has not been run against a real Tellurium install. The first run may need small changes.
+* **Tellurium not yet run:** `run_tellurium.py` is generated, syntax-checked, and tested end to end with a stand-in for Tellurium, but it has not been run against a real Tellurium install. The first run may need small changes. For example, if your Tellurium version does not accept `seed=` in `r.gillespie`, the script falls back to `r.setSeed`.
 * **No usability testing yet:** M7 has not been done.
 * **V1 only passes on Poisson models:** it passes only for models whose steady state is Poisson. That is correct behaviour, not a bug.
 * **Saved seeds:** they stay in the browser where they were made.
