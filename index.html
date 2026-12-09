@@ -45,12 +45,13 @@
         <summary>Model grammar</summary>
         <pre>One statement per line. Blank lines and comments (# or //) are ignored.
 
-Reaction:   name: reactants -&gt; products; rate_constant_name
-            (the name is optional: unnamed reactions are called J1, J2, ... in order)
-            J1: A + B -&gt; C; k1
-            J2: 2 A -&gt; ; k2         (a blank side is allowed)
-            J3: -&gt; A; k3            (production from nothing)
-            $X -&gt; A; k6             (unnamed: fine)
+Reaction:   reactants -&gt; products; rate_constant_name
+            A + B -&gt; C; k1
+            2 A -&gt; ; k2             (a blank side is allowed)
+            -&gt; A; k3                (production from nothing)
+            $X -&gt; A; k6
+            No name is needed: reactions are numbered J1, J2, ... in order.
+            You may still give one if you like:  J1: A + B -&gt; C; k1
 Values:     A = 100                 (species: whole number, 0 or more)
             k1 = 0.001              (rate constant: number, 0 or more)
 
@@ -150,6 +151,7 @@ Values:     A = 100                 (species: whole number, 0 or more)
       <label>Runs <input id="v2Runs" type="number" min="2" value="500"></label>
       <button class="btn primary" id="btnV2Ant">Download model.ant</button>
       <button class="btn primary" id="btnV2Py">Download run_tellurium.py</button>
+      <button class="btn" id="btnV2Example">Load Section 2 example model</button>
     </div>
     <p class="hint">Then: <code style="font-family:var(--mono)">pip install tellurium matplotlib numpy</code> and <code style="font-family:var(--mono)">python run_tellurium.py</code> (only the .py file is needed).</p>
     <div id="v2Out" class="msg"></div>

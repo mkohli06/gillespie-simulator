@@ -5,6 +5,8 @@
   const $ = id => document.getElementById(id);
 
   const DEFAULT_MODEL = '# A and B bind to form C\nJ1: A + B -> C; k1\n\nA = 100\nB = 100\nC = 0\nk1 = 0.001\n';
+  // The example model from Section 2 of the assignment (six reactions), for testing V2 against Tellurium.
+  const SECTION2_MODEL = '# Section 2 example model\nJ1: A + B -> C; k1\nJ2: C -> A + B; k2\nJ3: 2 A -> D; k3           # integer stoichiometry\nJ4: -> A; k4               # synthesis from nothing\nJ5: D -> ; k5              # degradation to nothing\n$X -> A; k6                # $ marks a species whose amount never changes\n\nA = 100\nB = 50\nC = 0\nD = 0\nX = 10\n\nk1 = 0.001\nk2 = 0.1\nk3 = 0.0005\nk4 = 2\nk5 = 0.05\nk6 = 0.2\n';
   const BD_MODEL = '# Birth-death: steady state is Poisson with mean kb/kd = 100\nJ1: -> X; kb\nJ2: X -> ; kd\n\nX = 0\nkb = 10\nkd = 0.1\n';
   const PALETTE = ['#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#4b5563', '#65a30d', '#0d9488'];
 
@@ -465,6 +467,13 @@
   /* ---------------- validation ---------------- */
   function badge(status) { return el('span', { class: 'badge ' + (status === 'N/A' || status === 'n/a' ? 'NA' : status), text: status }); }
 
+  $('btnV2Example').onclick = () => {
+    ta.value = SECTION2_MODEL; errLines = new Set(); renderGutter();
+    $('endTime').value = 100; $('v2Runs').value = 500; refreshGridLabel();
+    $('checkOut').textContent = '';
+    if ($('v2Typed').open) v2BuildTyped();
+    setMsg($('v2Out'), 'Section 2 example model loaded into the model box (end time 100, 500 runs). Download run_tellurium.py, run it, then compare below.', 'ok');
+  };
   $('btnV1Example').onclick = () => { ta.value = BD_MODEL; errLines = new Set(); renderGutter(); $('endTime').value = 100; $('v1End').value = 100; refreshGridLabel(); $('checkOut').textContent = ''; $('v1Out').textContent = 'Birth–death example loaded into the model box.'; };
 
   $('btnV1').onclick = async () => {
@@ -573,21 +582,21 @@
       ? '  The platform agrees with Tellurium within sampling noise.'
       : '  The platform and Tellurium differ by more than sampling noise.')]));
     const w = r.worst;
-    out.appendChild(el('p', { class: 'hint', text: 'Every difference is measured in standard errors (z). The largest is ' + zText(w.z) + ' (' + w.species + ', ' + w.kind + ', at t = ' + fmtNum(w.time) + '). With ' + r.nComparisons + ' comparisons, the limit is ' + r.zCrit.toFixed(2) + ' standard errors, which keeps the chance of a false alarm over all of them to ' + (r.alpha * 100) + '%. ' + r.nBeyond3 + ' of them are beyond 3 (about ' + (r.nComparisons * 0.0027).toFixed(1) + ' expected by chance).' }));
+    out.appendChild(el('p', { class: 'hint', text: 'Every difference is measured in standard errors (z). Pass rule (our specification): almost all |z| below 3, with no consistent drift. For each species: the number of separate stretches with |z| above 3 must be no more than chance alone would give, and no more than 10% of its comparisons may be above 3. Here ' + r.nBeyond3 + ' of ' + r.nComparisons + ' comparisons are above 3 (about ' + r.expectedBeyond3.toFixed(1) + ' expected by chance); the largest |z| is ' + zText(w.z) + (w.species ? ' (' + w.species + ', ' + w.kind + ', at t = ' + fmtNum(w.time) + ')' : '') + '.' }));
     out.appendChild(el('p', { class: 'hint', text: 'Platform: ' + r.nA + ' runs, seed ' + seed + ', end time ' + fmtNum(p.tEnd) + ', grid spacing ' + fmtNum(p.dt) + '. Tellurium: ' + r.nB + ' runs (the “Runs” number). ' + (typedOnly ? 'Compared at the end time only.' : 'Compared at ' + r.times.length + ' of the platform’s ' + r.nTimesPlatform + ' time points.') }));
     if (!typedOnly && r.times.length < r.nTimesPlatform) out.appendChild(el('div', { class: 'msg warn', text: 'Only ' + r.times.length + ' of the platform’s ' + r.nTimesPlatform + ' time points are in the Tellurium file (it has ' + r.nTimesOther + '). Check that the end time and grid spacing in the script match the main page.' }));
     if (r.missingInOther.length) out.appendChild(el('div', { class: 'msg warn', text: 'Not in the Tellurium side, so not compared: ' + r.missingInOther.join(', ') + '.' }));
     if (r.missingInPlatform.length) out.appendChild(el('div', { class: 'msg warn', text: 'In the Tellurium file but not in the platform model, so not compared: ' + r.missingInPlatform.join(', ') + '.' }));
     const tbl = el('table', { class: 'res' });
-    tbl.appendChild(el('tr', null, ['Species', 'Platform mean', 'Tellurium mean', 'z (mean)', 'Platform SD', 'Tellurium SD', 'z (SD)', typedOnly ? '' : 'Largest |z|', 'Result'].filter(h => h !== '').map(h => el('th', { text: h }))));
+    tbl.appendChild(el('tr', null, ['Species', 'Platform mean', 'Tellurium mean', 'z (mean)', 'Platform SD', 'Tellurium SD', 'z (SD)', '|z| above 3', 'Result'].filter(h => h !== '').map(h => el('th', { text: h }))));
     r.species.forEach(sp => {
       const L = sp.last, tr = el('tr');
       const cells = [sp.name, fmtNum(L.meanA), fmtNum(L.meanB), zText(L.zMean), fmtNum(L.sdA), fmtNum(L.sdB), zText(L.zSd)];
-      if (!typedOnly) cells.push(zText(sp.maxZ));
+      cells.push(sp.beyond3 + ' of ' + sp.nComparisons + (typedOnly ? '' : ' (' + sp.excursions + ' stretch' + (sp.excursions === 1 ? '' : 'es') + ', ' + sp.allowed + ' allowed' + (sp.drift ? '; drift' : '') + ')'));
       cells.forEach(t => tr.appendChild(el('td', { text: t })));
       const td = el('td'); td.appendChild(badge(sp.pass ? 'PASS' : 'FAIL')); tr.appendChild(td); tbl.appendChild(tr);
     });
-    out.appendChild(el('p', { class: 'hint', text: 'Values at t = ' + fmtNum(r.species[0].last.time) + (typedOnly ? '.' : ' (the last compared time). “Largest |z|” covers all compared times.') }));
+    out.appendChild(el('p', { class: 'hint', text: 'Values at t = ' + fmtNum(r.species[0].last.time) + (typedOnly ? '.' : ' (the last compared time). “|z| above 3” covers all compared times.') }));
     const wrap = el('div', { class: 'tblwrap' }); wrap.appendChild(tbl); out.appendChild(wrap);
   }
 
