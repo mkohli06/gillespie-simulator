@@ -339,7 +339,7 @@ Pressing **Run** draws a stepped trajectory in a second or two. The user can the
 
 **Export Antimony.** This shows the model as Antimony text with every mass-action rate law written out (for example `J1: A + B -> C; k1*A*B`) and downloads it as a `.ant` file that Tellurium can load.
 
-**Show CSV below plot.** Ticking this shows the exact file the download button saves. It says whether the file is identical to the previous run's (same checksum) or different, with the changed lines highlighted.
+**Show CSV below plot.** Ticking this shows the CSV file for the selected mode (single run or ensemble), with line numbers, exactly as the download button saves it. Above the file it shows the run type, seed, end time, number of rows and a checksum, and it warns "Not up to date" if the model, seed or other settings have changed since the file was made.
 
 **Show validation.** This opens the validation checks in a side panel (below the plot on narrow screens). There is one button for each check: V1, V2 and V3. Each shows a clear PASS/FAIL.
 

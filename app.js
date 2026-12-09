@@ -149,7 +149,7 @@
     $('btnCancel').hidden = !b;
   }
   $('btnCancel').onclick = () => { state.cancel = true; };
-  $('btnClearSeed').onclick = () => { $('seedInput').value = ''; };
+  $('btnClearSeed').onclick = () => { $('seedInput').value = ''; updateCsvStale(); };
 
   function afterRun(kind, p, extra) {
     $('seedInput').value = String(p.seed);
@@ -301,33 +301,29 @@
     box.appendChild(inner);
   }
 
+  // "Show CSV below plot": shows the file exactly as the download button saves it
   function renderCsv() {
-    if ($('csvPreview').hidden) return;                        // only drawn while "Show CSV below plot" is ticked
+    if ($('csvPreview').hidden) return;                        // only drawn while the box is ticked
     const m = mode(), src = m === 'single' ? state.single : state.ens;
-    const info = $('csvInfo'), cmp = $('csvCompare'), box = $('csvBox'), more = $('btnCsvMore');
-    const kind = m === 'single' ? 'single run' : 'ensemble';
+    const info = $('csvInfo'), box = $('csvBox'), more = $('btnCsvMore');
     $('csvHeading').textContent = m === 'single' ? 'CSV file: single run' : 'CSV file: ensemble (mean and SD)';
     if (!src) {
-      box.textContent = ''; more.hidden = true;
+      box.textContent = ''; more.hidden = true; setMsg($('csvStale'), '', '');
       setMsg(info, 'Nothing to show yet. Press ' + (m === 'single' ? 'Run' : 'Run ensemble') + ' and the file appears here.', '');
-      setMsg(cmp, '', ''); setMsg($('csvStale'), '', '');
       return;
     }
-    const head = CSV_HEADS[state.csvHeadIdx], pv = C.csvPreview(csvSourceOf(src, m), head, 5);
+    const pv = C.csvPreview(csvSourceOf(src, m), CSV_HEADS[state.csvHeadIdx], 5);
     setMsg(info, (m === 'single' ? 'Single run' : 'Ensemble of ' + src.N + ' runs') + ' · seed ' + src.seed + ' · end time ' + fmtNum(src.tEnd) + ' · ' + src.csv.nRows.toLocaleString() + ' data rows · checksum ' + src.csv.hash + '. This is exactly what “' + (m === 'single' ? 'Download CSV' : 'Download ensemble CSV') + '” saves.', '');
-    const prev = src.prev;
-    let prevLines = null;
-    if (!prev) setMsg(cmp, 'No earlier ' + kind + ' to compare with yet. Change the seed and run again to see what changes.', '');
-    else if (prev.hash === src.csv.hash && prev.nRows === src.csv.nRows) setMsg(cmp, '✓ Identical to the previous ' + kind + ' (seed ' + prev.seed + '): same checksum, nothing differs.', 'ok');
-    else { prevLines = prev.lines; setMsg(cmp, 'Different from the previous ' + kind + ' (seed ' + prev.seed + ', checksum ' + prev.hash + ', ' + prev.nRows.toLocaleString() + ' rows). Changed lines are highlighted (the first ' + prev.lines.length + ' lines are compared).', 'warn'); }
-    csvLinesInto(box, pv, l => !!prevLines && l.no - 1 < prevLines.length && prevLines[l.no - 1] !== l.text);
+    csvLinesInto(box, pv, () => false);
     more.hidden = pv.omitted === 0 || state.csvHeadIdx >= CSV_HEADS.length - 1;
     updateCsvStale();
   }
+
+
   $('chkCsv').onchange = () => { $('csvPreview').hidden = !$('chkCsv').checked; renderCsv(); };
   $('btnCsvMore').onclick = () => { state.csvHeadIdx = Math.min(CSV_HEADS.length - 1, state.csvHeadIdx + 1); renderCsv(); };
 
-  // say so when the inputs no longer match the file on screen
+  // say so when the settings no longer match the file on screen
   function updateCsvStale() {
     const m = mode(), src = m === 'single' ? state.single : state.ens, node = $('csvStale');
     if (!src || !src.inputs) { setMsg(node, '', ''); return; }
@@ -346,6 +342,7 @@
     setMsg(node, changed.length ? 'Not up to date: you have changed ' + changed.join(', ') + ' since this file was made. Press ' + (m === 'single' ? 'Run' : 'Run ensemble') + ' to update it.' : '', 'warn');
   }
   ['modelText', 'endTime', 'seedInput', 'nRuns', 'nRunsSlider', 'gridDt', 'gridPoints'].forEach(id => $(id).addEventListener('input', updateCsvStale));
+
   renderCsv();
 
   /* ---------------- two CSV files side by side (V3) ---------------- */
